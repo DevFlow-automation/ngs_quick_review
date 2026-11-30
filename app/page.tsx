@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { parseQuizFromClipboard, type OptionLetter } from "@/lib/quizParser";
 
 interface Teacher {
   id: string;
@@ -50,7 +51,8 @@ interface DraftQuestion {
   optionB: string;
   optionC: string;
   optionD: string;
-  correctOption: "A" | "B" | "C" | "D";
+  correctOption: OptionLetter;
+  needsCorrectReview?: boolean;
 }
 
 function emptyQuestion(): DraftQuestion {
@@ -62,56 +64,6 @@ function emptyQuestion(): DraftQuestion {
     optionD: "",
     correctOption: "A",
   };
-}
-
-function parseBulkQuestions(raw: string): DraftQuestion[] {
-  const blocks = raw
-    .trim()
-    .split(/\n\s*\n+/)
-    .map((b) => b.trim())
-    .filter(Boolean);
-
-  const parsed: DraftQuestion[] = [];
-
-  for (const block of blocks) {
-    const lines = block
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (lines.length < 5) continue;
-
-    const questionText = lines[0].replace(/^\d+[.)]\s*/, "").trim();
-    const opts: Record<"A" | "B" | "C" | "D", string> = {
-      A: "",
-      B: "",
-      C: "",
-      D: "",
-    };
-    let correct: "A" | "B" | "C" | "D" = "A";
-    const keys: Array<"A" | "B" | "C" | "D"> = ["A", "B", "C", "D"];
-
-    for (let i = 1; i <= 4; i++) {
-      let line = lines[i] || "";
-      const isMarked = /(\*|\+)$/.test(line);
-      if (isMarked) {
-        correct = keys[i - 1];
-        line = line.replace(/(\*|\+)$/, "").trim();
-      }
-      line = line.replace(/^[A-Da-dА-Да-д][).:\]]\s*/, "").trim();
-      opts[keys[i - 1]] = line;
-    }
-
-    parsed.push({
-      text: questionText,
-      optionA: opts.A,
-      optionB: opts.B,
-      optionC: opts.C,
-      optionD: opts.D,
-      correctOption: correct,
-    });
-  }
-
-  return parsed;
 }
 
 export default function HomePage() {
@@ -139,6 +91,8 @@ export default function HomePage() {
   const [quizSubject, setQuizSubject] = useState("");
   const [quizShared, setQuizShared] = useState(true);
   const [bulkText, setBulkText] = useState("");
+  const [bulkHtml, setBulkHtml] = useState("");
+  const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [questions, setQuestions] = useState<DraftQuestion[]>([emptyQuestion()]);
 
   const [newClassName, setNewClassName] = useState("");
@@ -299,21 +253,84 @@ export default function HomePage() {
     loadAll(currentTeacher.id);
   }
 
-  function handleParseBulk() {
-    const parsed = parseBulkQuestions(bulkText);
-    if (parsed.length === 0) {
-      setStatusMsg(
-        "Не удалось распознать вопросы. Проверьте формат: 1 строка вопроса + 4 строки A) B) C) D)."
-      );
+  function applyParsedQuiz(text: string, html?: string, isAutoPaste = false) {
+    const result = parseQuizFromClipboard(text, html);
+    if (result.questions.length === 0) {
+      setParseWarnings([]);
+      if (!isAutoPaste) {
+        setStatusMsg(
+          "Не удалось распознать вопросы. Вставьте текст с вопросами и вариантами ответов (A/B/C/D, А/Б/В/Г, 1-4 или таблицу из Excel)."
+        );
+      }
       return;
     }
-    setStatusMsg(`Распознано вопросов: ${parsed.length}`);
-    setQuestions(parsed);
+
+    const mapped: DraftQuestion[] = result.questions.map((q) => ({
+      text: q.text,
+      optionA: q.optionA,
+      optionB: q.optionB,
+      optionC: q.optionC,
+      optionD: q.optionD,
+      correctOption: q.correctOption,
+      needsCorrectReview: !q.correctDetected,
+    }));
+
+    setQuestions(mapped);
+    setParseWarnings(result.warnings);
+
+    if (result.detectedTitle && !quizTitle.trim()) {
+      setQuizTitle(result.detectedTitle);
+    }
+
+    const needReviewCount = mapped.filter((q) => q.needsCorrectReview).length;
+    const notes: string[] = [];
+    if (result.usedHtmlStyles) {
+      notes.push("ответы определены по форматированию");
+    }
+    if (needReviewCount > 0) {
+      notes.push(`проверьте правильный ответ в ${needReviewCount} вопр.`);
+    }
+
+    setStatusMsg(
+      `Распознано вопросов: ${mapped.length}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`
+    );
+  }
+
+  function handleParseBulk() {
+    applyParsedQuiz(bulkText, bulkHtml || undefined, false);
+  }
+
+  function handleBulkPaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const plain = e.clipboardData.getData("text/plain");
+    const html = e.clipboardData.getData("text/html");
+    if (!plain) return;
+
+    // Only auto-parse when pasting multi-line / tabular / substantial quiz text
+    const looksLikeQuizPaste = plain.includes("\n") || plain.includes("\t") || plain.length >= 30;
+    if (!looksLikeQuizPaste) return;
+
+    e.preventDefault();
+    const target = e.currentTarget;
+    const start = target.selectionStart ?? bulkText.length;
+    const end = target.selectionEnd ?? bulkText.length;
+    const nextText = bulkText.slice(0, start) + plain + bulkText.slice(end);
+
+    setBulkText(nextText);
+    setBulkHtml(html || "");
+    applyParsedQuiz(nextText, html || undefined, true);
   }
 
   async function handleSaveQuiz(e: React.FormEvent) {
     e.preventDefault();
     setStatusMsg(null);
+    const payloadQuestions = questions.map((q) => ({
+      text: q.text,
+      optionA: q.optionA,
+      optionB: q.optionB,
+      optionC: q.optionC,
+      optionD: q.optionD,
+      correctOption: q.correctOption,
+    }));
     const res = await fetch("/api/quizzes", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -322,7 +339,7 @@ export default function HomePage() {
         subject: quizSubject || currentTeacher?.subject,
         teacherId: currentTeacher?.id,
         isShared: quizShared,
-        questions,
+        questions: payloadQuestions,
       }),
     });
     const data = await res.json();
@@ -332,6 +349,8 @@ export default function HomePage() {
     }
     setQuizTitle("");
     setBulkText("");
+    setBulkHtml("");
+    setParseWarnings([]);
     setQuestions([emptyQuestion()]);
     setSelectedQuizId(data.id);
     setTab("launch");
@@ -819,33 +838,88 @@ export default function HomePage() {
             <div className="bg-indigo-50/70 rounded-2xl border border-indigo-200 p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-semibold text-indigo-950">Умная вставка из Word / Telegram</h3>
+                  <h3 className="font-semibold text-indigo-950">
+                    Умная вставка из Word / Telegram / ChatGPT / Excel
+                  </h3>
                   <p className="text-xs text-indigo-700">
-                    Разделяйте вопросы пустой строкой. Поставьте <code>*</code> в конце правильного варианта.
+                    Просто вставьте текст (Ctrl+V) — вопросы подставятся автоматически. Понимает{" "}
+                    <code>A-D</code>, <code>А-Г</code>, <code>1-4</code>, списки, таблицы,{" "}
+                    <code>*</code>/<code>+</code>/<code>✅</code>, <code>Ответ: Б</code>, ключи в
+                    конце и <strong>жирный/выделение из Word</strong>.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleParseBulk}
-                  className="px-4 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold"
-                >
-                  Распознать текст
-                </button>
+                <div className="flex items-center gap-2">
+                  {bulkText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkText("");
+                        setBulkHtml("");
+                        setParseWarnings([]);
+                      }}
+                      className="px-3 py-1.5 rounded-xl border border-indigo-200 bg-white text-indigo-700 text-xs font-medium hover:bg-indigo-50"
+                    >
+                      Очистить
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleParseBulk}
+                    className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                  >
+                    Распознать текст
+                  </button>
+                </div>
               </div>
               <textarea
                 rows={5}
                 value={bulkText}
-                onChange={(e) => setBulkText(e.target.value)}
-                placeholder={`1. Чему равна сила тока при напряжении 12В и сопротивлении 4 Ом?\nA) 3 А *\nB) 48 А\nC) 8 А\nD) 16 А`}
+                onPaste={handleBulkPaste}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBulkText(val);
+                  if (!val.trim()) {
+                    setBulkHtml("");
+                    setParseWarnings([]);
+                  }
+                }}
+                placeholder={`Вставьте тест в любом формате, например:\n1. Чему равна сила тока при напряжении 12В и сопротивлении 4 Ом?\nA) 3 А *\nB) 48 А\nC) 8 А\nD) 16 А`}
                 className="w-full rounded-xl border border-indigo-200 bg-white p-3 text-sm font-mono"
               />
+              {parseWarnings.length > 0 && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 space-y-1">
+                  <div className="font-semibold">Обратите внимание:</div>
+                  {parseWarnings.slice(0, 5).map((w, i) => (
+                    <div key={i}>• {w}</div>
+                  ))}
+                  {parseWarnings.length > 5 && (
+                    <div>• …и ещё {parseWarnings.length - 5} предупреждений</div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="space-y-4">
               {questions.map((q, idx) => (
-                <div key={idx} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-sm text-indigo-600">Вопрос #{idx + 1}</span>
+                <div
+                  key={idx}
+                  className={`rounded-2xl border p-5 shadow-sm space-y-3 ${
+                    q.needsCorrectReview
+                      ? "bg-amber-50/30 border-amber-300"
+                      : "bg-white border-slate-200"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-indigo-600">
+                        Вопрос #{idx + 1}
+                      </span>
+                      {q.needsCorrectReview && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-xs font-medium">
+                          Выберите правильный ответ
+                        </span>
+                      )}
+                    </div>
                     {questions.length > 1 && (
                       <button
                         type="button"
@@ -865,7 +939,7 @@ export default function HomePage() {
                       setQuestions(next);
                     }}
                     placeholder="Текст вопроса"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
                   />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {(["A", "B", "C", "D"] as const).map((letter) => {
@@ -874,20 +948,27 @@ export default function HomePage() {
                         | "optionB"
                         | "optionC"
                         | "optionD";
+                      const isEmpty = !q[field].trim();
                       return (
                         <div key={letter} className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => {
                               const next = [...questions];
-                              next[idx] = { ...q, correctOption: letter };
+                              next[idx] = {
+                                ...q,
+                                correctOption: letter,
+                                needsCorrectReview: false,
+                              };
                               setQuestions(next);
                             }}
                             title="Нажмите, чтобы отметить правильный ответ"
                             className={`w-9 h-9 rounded-lg font-bold text-sm shrink-0 transition ${
                               q.correctOption === letter
-                                ? "bg-emerald-600 text-white"
-                                : "bg-slate-100 text-slate-600"
+                                ? q.needsCorrectReview
+                                  ? "bg-amber-500 text-white"
+                                  : "bg-emerald-600 text-white"
+                                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                             }`}
                           >
                             {letter}
@@ -901,7 +982,11 @@ export default function HomePage() {
                               setQuestions(next);
                             }}
                             placeholder={`Вариант ${letter}`}
-                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                            className={`w-full rounded-lg border px-3 py-1.5 text-sm bg-white ${
+                              isEmpty && q.text.trim()
+                                ? "border-amber-300"
+                                : "border-slate-300"
+                            }`}
                           />
                         </div>
                       );
