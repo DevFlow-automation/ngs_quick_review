@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getAuthenticatedTeacher } from "@/lib/adminAuth";
 import { getSessionExpiresAt } from "@/lib/reportBuilder";
 import { expireStaleSessions } from "@/lib/sessionLifecycle";
 
@@ -12,11 +13,20 @@ function generateShortCode(): string {
   return res;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const authTeacher = await getAuthenticatedTeacher(req);
+  const teacherIdParam = req.nextUrl.searchParams.get("teacherId")?.trim() || null;
+  const effectiveTeacherId = authTeacher?.id ?? teacherIdParam;
+
+  if (!effectiveTeacherId) {
+    return NextResponse.json([]);
+  }
+
   try {
     await expireStaleSessions();
 
     const sessions = await prisma.session.findMany({
+      where: { teacherId: effectiveTeacherId },
       take: 30,
       orderBy: [{ status: "asc" }, { createdAt: "desc" }],
       include: {
@@ -51,6 +61,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const authTeacher = await getAuthenticatedTeacher(req);
   try {
     const body = await req.json();
     const { classId, quizId, teacherId } = body as {
@@ -75,7 +86,7 @@ export async function POST(req: NextRequest) {
         code,
         classId,
         quizId,
-        teacherId: teacherId || null,
+        teacherId: authTeacher?.id ?? (teacherId || null),
         status: "ACTIVE",
       },
     });

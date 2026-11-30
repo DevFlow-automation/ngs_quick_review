@@ -120,7 +120,11 @@ export default function HomePage() {
         fetch(`/api/quizzes${teacherId ? `?teacherId=${teacherId}` : ""}`, {
           cache: "no-store",
         }),
-        fetch("/api/sessions", { cache: "no-store" }),
+        teacherId
+          ? fetch(`/api/sessions?teacherId=${encodeURIComponent(teacherId)}`, {
+              cache: "no-store",
+            })
+          : Promise.resolve(null),
       ]);
 
       if (tRes.ok) {
@@ -138,8 +142,10 @@ export default function HomePage() {
         setQuizzes(qData);
         if (qData.length > 0 && !selectedQuizId) setSelectedQuizId(qData[0].id);
       }
-      if (sRes.ok) {
+      if (sRes && sRes.ok) {
         setSessions(await sRes.json());
+      } else if (!teacherId) {
+        setSessions([]);
       }
     },
     [selectedClassId, selectedQuizId, selectedTeacherId]
@@ -208,6 +214,8 @@ export default function HomePage() {
 
   async function handleLogout() {
     setCurrentTeacher(null);
+    setSessions([]);
+    setCreatedSessionCode(null);
     try {
       localStorage.removeItem("school_plickers_teacher");
     } catch {}
@@ -788,120 +796,146 @@ export default function HomePage() {
             <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="font-semibold">Недавние опросы</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">Мои недавние опросы</span>
+                    {isAdmin && (
+                      <Link
+                        href="/admin"
+                        className="text-xs font-medium text-indigo-600 hover:underline"
+                      >
+                        Все сессии школы → в админ-панели
+                      </Link>
+                    )}
+                  </div>
                   <div className="text-xs text-slate-500">
                     Открытые сессии автоматически закрываются через 24 часа, а результаты сохраняются в архив
                   </div>
                 </div>
-                <div className="flex bg-slate-100 p-0.5 rounded-lg text-xs font-medium">
-                  <button
-                    type="button"
-                    onClick={() => setSessionListFilter("all")}
-                    className={`px-2.5 py-1 rounded-md transition ${
-                      sessionListFilter === "all"
-                        ? "bg-white shadow-xs text-slate-900"
-                        : "text-slate-600"
-                    }`}
-                  >
-                    Все ({sessions.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSessionListFilter("active")}
-                    className={`px-2.5 py-1 rounded-md transition ${
-                      sessionListFilter === "active"
-                        ? "bg-white shadow-xs text-emerald-700"
-                        : "text-slate-600"
-                    }`}
-                  >
-                    Открытые ({sessions.filter((s) => s.status === "ACTIVE").length})
-                  </button>
-                </div>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {sessions
-                  .filter((s) =>
-                    sessionListFilter === "active" ? s.status === "ACTIVE" : true
-                  )
-                  .map((s) => {
-                  const isActive = s.status === "ACTIVE";
-                  const canManage =
-                    Boolean(currentTeacher) &&
-                    (isAdmin || s.teacherId === currentTeacher?.id);
-                  return (
-                    <div
-                      key={s.id}
-                      className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50"
+                {currentTeacher && (
+                  <div className="flex bg-slate-100 p-0.5 rounded-lg text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setSessionListFilter("all")}
+                      className={`px-2.5 py-1 rounded-md transition ${
+                        sessionListFilter === "all"
+                          ? "bg-white shadow-xs text-slate-900"
+                          : "text-slate-600"
+                      }`}
                     >
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100">
-                            {s.code}
-                          </span>
-                          {isActive ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
-                              Открыта • {formatRemainingShort(s.remainingMs)}
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">
-                              Завершена
-                            </span>
-                          )}
-                          <span className="font-semibold text-slate-900">
-                            {s.class.name} — {s.quiz.title}
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-500 mt-0.5">
-                          Ответов в базе: {s._count.responses}
-                          {s.teacher ? ` • ${s.teacher.fullName}` : ""}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-2 text-xs font-medium">
-                        {isActive && (
-                          <>
-                            <Link
-                              href={`/board/${s.code}`}
-                              className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100"
-                            >
-                              Доска
-                            </Link>
-                            <Link
-                              href={`/scan/${s.code}`}
-                              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
-                            >
-                              Сканер
-                            </Link>
-                          </>
-                        )}
-                        <Link
-                          href={`/report/${s.code}`}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
-                        >
-                          Отчёт
-                        </Link>
-                        {isActive && canManage && (
-                          <button
-                            type="button"
-                            onClick={() => handleCloseSession(s.code)}
-                            className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100"
-                          >
-                            Завершить
-                          </button>
-                        )}
-                        {canManage && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSession(s.code)}
-                            className="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100"
-                          >
-                            Удалить
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                      Все ({sessions.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSessionListFilter("active")}
+                      className={`px-2.5 py-1 rounded-md transition ${
+                        sessionListFilter === "active"
+                          ? "bg-white shadow-xs text-emerald-700"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      Открытые ({sessions.filter((s) => s.status === "ACTIVE").length})
+                    </button>
+                  </div>
+                )}
               </div>
+              {!currentTeacher ? (
+                <div className="p-6 text-center text-sm text-slate-500">
+                  Войдите в свой профиль учителя выше, чтобы видеть только свои запущенные опросы.
+                </div>
+              ) : sessions.filter((s) =>
+                  sessionListFilter === "active" ? s.status === "ACTIVE" : true
+                ).length === 0 ? (
+                <div className="p-6 text-center text-sm text-slate-500">
+                  {sessionListFilter === "active"
+                    ? "У вас сейчас нет открытых сессий."
+                    : "У вас пока нет проведённых опросов."}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {sessions
+                    .filter((s) =>
+                      sessionListFilter === "active" ? s.status === "ACTIVE" : true
+                    )
+                    .map((s) => {
+                      const isActive = s.status === "ACTIVE";
+                      const canManage =
+                        Boolean(currentTeacher) &&
+                        (isAdmin || s.teacherId === currentTeacher?.id);
+                      return (
+                        <div
+                          key={s.id}
+                          className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100">
+                                {s.code}
+                              </span>
+                              {isActive ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
+                                  Открыта • {formatRemainingShort(s.remainingMs)}
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">
+                                  Завершена
+                                </span>
+                              )}
+                              <span className="font-semibold text-slate-900">
+                                {s.class.name} — {s.quiz.title}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              Ответов в базе: {s._count.responses}
+                              {s.teacher ? ` • ${s.teacher.fullName}` : ""}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-2 text-xs font-medium">
+                            {isActive && (
+                              <>
+                                <Link
+                                  href={`/board/${s.code}`}
+                                  className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100"
+                                >
+                                  Доска
+                                </Link>
+                                <Link
+                                  href={`/scan/${s.code}`}
+                                  className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
+                                >
+                                  Сканер
+                                </Link>
+                              </>
+                            )}
+                            <Link
+                              href={`/report/${s.code}`}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
+                            >
+                              Отчёт
+                            </Link>
+                            {isActive && canManage && (
+                              <button
+                                type="button"
+                                onClick={() => handleCloseSession(s.code)}
+                                className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100"
+                              >
+                                Завершить
+                              </button>
+                            )}
+                            {canManage && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSession(s.code)}
+                                className="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100"
+                              >
+                                Удалить
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
             </section>
           </div>
         )}
