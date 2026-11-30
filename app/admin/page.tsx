@@ -13,6 +13,8 @@ import {
   Eye,
   EyeOff,
   FileSearch,
+  FileText,
+  Globe,
   Lock,
   LogOut,
   Monitor,
@@ -32,6 +34,10 @@ import {
   ArchiveDetailModal,
   type ArchiveDetailRecord,
 } from "./_components/ArchiveDetailModal";
+import {
+  QuizPreviewModal,
+  type QuizDetailRecord,
+} from "./_components/QuizPreviewModal";
 
 interface PublicTeacher {
   id: string;
@@ -137,7 +143,20 @@ interface AdminAnalytics {
   }>;
 }
 
-type AdminTab = "overview" | "sessions" | "results" | "teachers";
+interface AdminQuizItem {
+  id: string;
+  title: string;
+  subject: string | null;
+  isShared: boolean;
+  teacherId: string | null;
+  teacherName: string | null;
+  teacherSubject: string | null;
+  questionsCount: number;
+  sessionsCount: number;
+  createdAt: string;
+}
+
+type AdminTab = "overview" | "sessions" | "results" | "quizzes" | "teachers";
 
 function formatDateRu(iso?: string | null): string {
   if (!iso) return "—";
@@ -208,6 +227,7 @@ export default function AdminPage() {
   // Data
   const [teachers, setTeachers] = useState<AdminTeacher[]>([]);
   const [sessions, setSessions] = useState<AdminSessionItem[]>([]);
+  const [quizzes, setQuizzes] = useState<AdminQuizItem[]>([]);
   const [results, setResults] = useState<ArchiveSummaryItem[]>([]);
   const [analytics, setAnalytics] = useState<AdminAnalytics | null>(null);
   const [filterOptions, setFilterOptions] = useState<{
@@ -224,6 +244,14 @@ export default function AdminPage() {
   const [resSubject, setResSubject] = useState("");
   const [resFrom, setResFrom] = useState("");
   const [resTo, setResTo] = useState("");
+
+  // Quizzes filters & preview
+  const [quizSearch, setQuizSearch] = useState("");
+  const [quizAuthor, setQuizAuthor] = useState("");
+  const [quizSubject, setQuizSubject] = useState("");
+  const [quizVisibility, setQuizVisibility] = useState<"all" | "shared" | "private">("all");
+  const [quizLoadingId, setQuizLoadingId] = useState<string | null>(null);
+  const [selectedQuiz, setSelectedQuiz] = useState<QuizDetailRecord | null>(null);
 
   // Archive detail modal
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
@@ -269,10 +297,11 @@ export default function AdminPage() {
         if (f) params.set("from", f);
         if (to) params.set("to", to);
 
-        const [tRes, sRes, rRes] = await Promise.all([
+        const [tRes, sRes, rRes, qRes] = await Promise.all([
           fetch("/api/admin/teachers", { cache: "no-store" }),
           fetch("/api/admin/sessions", { cache: "no-store" }),
           fetch(`/api/admin/results?${params.toString()}`, { cache: "no-store" }),
+          fetch("/api/admin/quizzes", { cache: "no-store" }),
         ]);
 
         if (tRes.status === 401 || tRes.status === 403) {
@@ -292,6 +321,9 @@ export default function AdminPage() {
           setResults(rJson.results ?? []);
           setAnalytics(rJson.analytics ?? null);
           setFilterOptions(rJson.filterOptions ?? { teachers: [], classes: [], subjects: [] });
+        }
+        if (qRes.ok) {
+          setQuizzes(await qRes.json());
         }
       } catch {
         setBanner({ type: "err", text: "Ошибка загрузки данных админ-панели" });
@@ -635,6 +667,62 @@ export default function AdminPage() {
     URL.revokeObjectURL(url);
   }
 
+  // --- Quizzes management ---
+  async function handleOpenQuizPreview(id: string) {
+    setQuizLoadingId(id);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/quizzes/${id}`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({ type: "err", text: data.error || "Ошибка загрузки теста" });
+        return;
+      }
+      setSelectedQuiz(data);
+    } finally {
+      setQuizLoadingId(null);
+    }
+  }
+
+  async function handleToggleQuizShared(q: AdminQuizItem) {
+    setBanner(null);
+    const res = await fetch(`/api/admin/quizzes/${q.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isShared: !q.isShared }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setBanner({ type: "err", text: data.error || "Не удалось обновить доступ теста" });
+      return;
+    }
+    setBanner({
+      type: "ok",
+      text: `Тест «${q.title}» теперь ${data.isShared ? "общий для всех учителей" : "личный"}.`,
+    });
+    await loadDashboard();
+  }
+
+  async function handleDeleteQuizAdmin(q: AdminQuizItem) {
+    const confirmed = window.confirm(
+      `Удалить тест «${q.title}» (${q.questionsCount} вопр.)?\n\nВсе уже проведённые опросы с ответами предварительно сохранятся в архиве результатов.`
+    );
+    if (!confirmed) return;
+
+    setBanner(null);
+    const res = await fetch(`/api/admin/quizzes/${q.id}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) {
+      setBanner({ type: "err", text: data.error || "Ошибка удаления теста" });
+      return;
+    }
+    setBanner({
+      type: "ok",
+      text: `Тест «${q.title}» удалён. Проведённые результаты сохранены в архиве.`,
+    });
+    await loadDashboard();
+  }
+
   // Computed lists
   const activeSessions = useMemo(
     () => sessions.filter((s) => s.status === "ACTIVE"),
@@ -668,6 +756,42 @@ export default function AdminPage() {
     const wrong = results.reduce((acc, r) => acc + r.totalWrong, 0);
     return { count, avg, responses, correct, wrong };
   }, [results]);
+
+  const quizFilterOptions = useMemo(() => {
+    const authors = new Set<string>();
+    const subjects = new Set<string>();
+    for (const q of quizzes) {
+      if (q.teacherName) authors.add(q.teacherName);
+      if (q.subject) subjects.add(q.subject);
+    }
+    return {
+      authors: Array.from(authors).sort((a, b) => a.localeCompare(b, "ru")),
+      subjects: Array.from(subjects).sort((a, b) => a.localeCompare(b, "ru")),
+    };
+  }, [quizzes]);
+
+  const filteredQuizzes = useMemo(() => {
+    const s = quizSearch.trim().toLowerCase();
+    return quizzes.filter((q) => {
+      if (quizVisibility === "shared" && !q.isShared) return false;
+      if (quizVisibility === "private" && q.isShared) return false;
+      if (quizAuthor) {
+        if (quizAuthor === "__NONE__") {
+          if (q.teacherName) return false;
+        } else if (q.teacherName !== quizAuthor) {
+          return false;
+        }
+      }
+      if (quizSubject && q.subject !== quizSubject) return false;
+      if (s) {
+        const hay = [q.title, q.subject ?? "", q.teacherName ?? "", q.teacherSubject ?? ""]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(s)) return false;
+      }
+      return true;
+    });
+  }, [quizAuthor, quizSearch, quizSubject, quizVisibility, quizzes]);
 
   // Loading auth state
   if (!authChecked) {
@@ -830,6 +954,18 @@ export default function AdminPage() {
                   {analytics.totalArchived}
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("quizzes")}
+              className={`px-3 py-1.5 rounded-lg font-medium inline-flex items-center gap-1.5 transition ${
+                tab === "quizzes"
+                  ? "bg-white shadow-xs text-slate-900"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <FileText className="w-4 h-4" />
+              Тесты ({quizzes.length})
             </button>
             <button
               type="button"
@@ -1563,7 +1699,206 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* TAB 4: TEACHERS */}
+        {/* TAB 4: QUIZZES TABLE */}
+        {tab === "quizzes" && (
+          <div className="space-y-4">
+            <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                <div className="lg:col-span-2 relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={quizSearch}
+                    onChange={(e) => setQuizSearch(e.target.value)}
+                    placeholder="Поиск по названию, предмету или автору..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm"
+                  />
+                </div>
+
+                <select
+                  value={quizAuthor}
+                  onChange={(e) => setQuizAuthor(e.target.value)}
+                  className="rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-white"
+                >
+                  <option value="">Все авторы</option>
+                  {quizFilterOptions.authors.map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                  <option value="__NONE__">Без автора</option>
+                </select>
+
+                <select
+                  value={quizSubject}
+                  onChange={(e) => setQuizSubject(e.target.value)}
+                  className="rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-white"
+                >
+                  <option value="">Все предметы</option>
+                  {quizFilterOptions.subjects.map((subj) => (
+                    <option key={subj} value={subj}>
+                      {subj}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={quizVisibility}
+                  onChange={(e) =>
+                    setQuizVisibility(e.target.value as "all" | "shared" | "private")
+                  }
+                  className="rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-white"
+                >
+                  <option value="all">Любой доступ</option>
+                  <option value="shared">Только общие</option>
+                  <option value="private">Только личные</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <div>
+                  Показано тестов: <strong>{filteredQuizzes.length}</strong> из{" "}
+                  <strong>{quizzes.length}</strong> • Всего вопросов:{" "}
+                  <strong>
+                    {filteredQuizzes.reduce((acc, q) => acc + q.questionsCount, 0)}
+                  </strong>
+                </div>
+                {(quizSearch || quizAuthor || quizSubject || quizVisibility !== "all") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuizSearch("");
+                      setQuizAuthor("");
+                      setQuizSubject("");
+                      setQuizVisibility("all");
+                    }}
+                    className="text-indigo-600 font-semibold hover:underline"
+                  >
+                    Сбросить фильтры
+                  </button>
+                )}
+              </div>
+            </section>
+
+            <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              {filteredQuizzes.length === 0 ? (
+                <div className="p-10 text-center text-sm text-slate-500">
+                  Созданных тестов по выбранному фильтру не найдено.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                        <th className="py-3 px-4 font-semibold">Название теста</th>
+                        <th className="py-3 px-4 font-semibold">Предмет</th>
+                        <th className="py-3 px-4 font-semibold">Автор</th>
+                        <th className="py-3 px-4 font-semibold text-center">Вопросов</th>
+                        <th className="py-3 px-4 font-semibold text-center">Запусков</th>
+                        <th className="py-3 px-4 font-semibold">Доступ</th>
+                        <th className="py-3 px-4 font-semibold">Создан</th>
+                        <th className="py-3 px-4 font-semibold text-right">Действия</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredQuizzes.map((q) => (
+                        <tr key={q.id} className="hover:bg-slate-50/80 transition">
+                          <td className="py-3 px-4 font-semibold text-slate-900 max-w-xs">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenQuizPreview(q.id)}
+                              className="text-left hover:text-indigo-600 transition break-words"
+                            >
+                              {q.title}
+                            </button>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {q.subject ? (
+                              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-medium">
+                                {q.subject}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {q.teacherName ? (
+                              <div>
+                                <div className="font-medium text-slate-800">
+                                  {q.teacherName}
+                                </div>
+                                {q.teacherSubject && (
+                                  <div className="text-[11px] text-slate-400">
+                                    {q.teacherSubject}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400 text-xs">Не указан</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-center font-mono font-bold text-slate-800">
+                            {q.questionsCount}
+                          </td>
+                          <td className="py-3 px-4 text-center font-mono text-slate-600">
+                            {q.sessionsCount}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleQuizShared(q)}
+                              title="Нажмите, чтобы переключить доступ (общий / личный)"
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-semibold transition ${
+                                q.isShared
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                                  : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200"
+                              }`}
+                            >
+                              {q.isShared ? (
+                                <>
+                                  <Globe className="w-3 h-3" /> Общий
+                                </>
+                              ) : (
+                                <>
+                                  <Lock className="w-3 h-3" /> Личный
+                                </>
+                              )}
+                            </button>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap text-xs text-slate-500">
+                            {formatDateRu(q.createdAt)}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={quizLoadingId === q.id}
+                                onClick={() => handleOpenQuizPreview(q.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                {quizLoadingId === q.id ? "..." : "Вопросы"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteQuizAdmin(q)}
+                                title="Удалить тест (результаты проведённых опросов сохранятся в архиве)"
+                                className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* TAB 5: TEACHERS */}
         {tab === "teachers" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Add teacher form */}
@@ -1818,6 +2153,13 @@ export default function AdminPage() {
         <ArchiveDetailModal
           record={selectedArchive}
           onClose={() => setSelectedArchive(null)}
+        />
+      )}
+
+      {selectedQuiz && (
+        <QuizPreviewModal
+          quiz={selectedQuiz}
+          onClose={() => setSelectedQuiz(null)}
         />
       )}
     </div>
