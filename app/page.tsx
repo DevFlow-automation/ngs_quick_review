@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { KeyRound, LogIn, Shield } from "lucide-react";
 import { parseQuizFromClipboard, type OptionLetter } from "@/lib/quizParser";
 
 interface Teacher {
@@ -111,6 +112,7 @@ export default function HomePage() {
   const [expandedClassId, setExpandedClassId] = useState<string | null>(null);
   const [joinCode, setJoinCode] = useState("");
   const [sessionListFilter, setSessionListFilter] = useState<"all" | "active">("all");
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadAll = useCallback(
     async (teacherId?: string) => {
@@ -570,91 +572,101 @@ export default function HomePage() {
                 </button>
               </div>
             ) : (
-              <span className="text-xs text-slate-500">Гостевой режим</span>
+              <button
+                type="button"
+                onClick={() => pinInputRef.current?.focus()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold border border-amber-300 transition"
+              >
+                <LogIn className="w-3.5 h-3.5" /> Вход не выполнен
+              </button>
             )}
           </div>
         </div>
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-6 space-y-6">
-      <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const clean = joinCode.trim().toUpperCase();
-                  if (clean) window.location.href = `/board/${clean}`;
-                }}
-                className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center gap-3"
-              >
-                <span className="text-sm font-medium text-slate-700">Быстрый вход на доску по коду:</span>
-                <input
-                  value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value)}
-                  placeholder="Например: 8A-01"
-                  className="w-40 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono uppercase"
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-medium"
-                >
-                  Открыть доску
-                </button>
-              </form>
         {!currentTeacher && (
-          <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-            {!showNewTeacher ? (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <form onSubmit={handleLogin} className="flex flex-wrap items-center gap-2.5">
-                  <span className="text-sm font-medium text-slate-700">Профиль учителя:</span>
-                  {teachers.length > 0 ? (
-                    <>
-                      <select
-                        value={selectedTeacherId}
-                        onChange={(e) => setSelectedTeacherId(e.target.value)}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white"
-                      >
-                        {teachers.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.fullName} ({t.subject})
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="password"
-                        placeholder="PIN-код"
-                        value={loginPin}
-                        onChange={(e) => setLoginPin(e.target.value)}
-                        className="w-28 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                      />
-                      <button
-                        type="submit"
-                        className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-medium"
-                      >
-                        Войти
-                      </button>
-                    </>
-                  ) : (
-                    <span className="text-xs text-slate-500">Пока нет профилей</span>
-                  )}
-                </form>
-                {teachers.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowNewTeacher(true)}
-                    className="text-sm text-indigo-600 font-medium hover:underline"
-                  >
-                    + Создать администратора
-                  </button>
-                ) : (
-                  <Link
-                    href="/admin"
-                    className="text-xs font-medium text-slate-500 hover:text-indigo-600 transition"
-                  >
-                    Вход в админ-панель →
-                  </Link>
-                )}
+          <section className="rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-600 to-violet-600 text-white p-5 sm:p-6 shadow-lg shadow-indigo-600/20 ring-4 ring-indigo-500/15 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-extrabold uppercase tracking-wide mb-1">
+                    Шаг 1 • Авторизация
+                  </div>
+                  <h2 className="text-lg sm:text-xl font-extrabold leading-tight">
+                    Вход в профиль учителя
+                  </h2>
+                  <p className="text-xs sm:text-sm text-indigo-100 mt-0.5">
+                    Выберите себя из списка и введите PIN-код, чтобы видеть свои сессии и запускать опросы
+                  </p>
+                </div>
               </div>
+
+              {teachers.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowNewTeacher(true)}
+                  className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold transition"
+                >
+                  + Создать администратора
+                </button>
+              ) : (
+                <Link
+                  href="/admin"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold transition"
+                >
+                  <Shield className="w-3.5 h-3.5" /> Вход в админ-панель →
+                </Link>
+              )}
+            </div>
+
+            {!showNewTeacher ? (
+              <form
+                onSubmit={handleLogin}
+                className="flex flex-wrap items-stretch gap-2.5 bg-white/10 border border-white/20 rounded-2xl p-3 backdrop-blur-xs"
+              >
+                {teachers.length > 0 ? (
+                  <>
+                    <select
+                      value={selectedTeacherId}
+                      onChange={(e) => setSelectedTeacherId(e.target.value)}
+                      className="flex-1 min-w-[220px] rounded-xl border border-white/30 px-3.5 py-2.5 text-sm font-medium bg-white text-slate-900 shadow-xs focus:outline-none focus:ring-2 focus:ring-amber-300"
+                    >
+                      {teachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName} ({t.subject})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      ref={pinInputRef}
+                      type="password"
+                      placeholder="PIN-код"
+                      value={loginPin}
+                      onChange={(e) => setLoginPin(e.target.value)}
+                      className="w-32 sm:w-36 rounded-xl border border-white/30 px-3.5 py-2.5 text-sm font-mono bg-white text-slate-900 placeholder:text-slate-400 shadow-xs focus:outline-none focus:ring-2 focus:ring-amber-300"
+                    />
+                    <button
+                      type="submit"
+                      className="px-6 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-extrabold shadow-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      <LogIn className="w-4 h-4" /> Войти
+                    </button>
+                  </>
+                ) : (
+                  <span className="text-xs text-indigo-100 py-1.5 px-1">
+                    Пока нет профилей — нажмите «+ Создать администратора» справа
+                  </span>
+                )}
+              </form>
             ) : (
-              <form onSubmit={handleCreateTeacher} className="flex flex-wrap items-end gap-3">
+              <form
+                onSubmit={handleCreateTeacher}
+                className="flex flex-wrap items-end gap-3 bg-white rounded-2xl p-4 text-slate-900"
+              >
                 <label className="text-xs">
                   <span className="block text-slate-600 mb-1">ФИО учителя</span>
                   <input
@@ -702,6 +714,29 @@ export default function HomePage() {
             )}
           </section>
         )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const clean = joinCode.trim().toUpperCase();
+            if (clean) window.location.href = `/board/${clean}`;
+          }}
+          className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center gap-3"
+        >
+          <span className="text-sm font-medium text-slate-700">Быстрый вход на доску по коду:</span>
+          <input
+            value={joinCode}
+            onChange={(e) => setJoinCode(e.target.value)}
+            placeholder="Например: 8A-01"
+            className="w-40 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono uppercase"
+          />
+          <button
+            type="submit"
+            className="px-4 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-medium"
+          >
+            Открыть доску
+          </button>
+        </form>
 
         {statusMsg && (
           <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-sm">
