@@ -118,3 +118,33 @@ model Response {
   @@unique([sessionId, questionId, studentId])
   @@index([sessionId, questionId])
 }
+
+model SessionArchive {
+  id                   String   @id @default(cuid())
+  sessionId            String?  @unique
+  sessionCode          String   @unique
+  className            String
+  quizTitle            String
+  quizSubject          String?
+  teacherId            String?
+  teacherName          String?
+  teacherSubject       String?
+  status               String   @default("FINISHED")
+  closeReason          String   @default("MANUAL")
+  startedAt            DateTime
+  closedAt             DateTime @default(now())
+  totalStudents        Int
+  participatedStudents Int
+  totalQuestions       Int
+  totalResponses       Int
+  totalCorrect         Int
+  totalWrong           Int
+  avgScorePercent      Int
+  reportData           Json
+  createdAt            DateTime @default(now())
+
+  @@index([startedAt])
+  @@index([closedAt])
+  @@index([teacherName])
+  @@index([className])
+}

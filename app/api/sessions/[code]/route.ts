@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getAuthenticatedTeacher } from "@/lib/adminAuth";
+import { getSessionExpiresAt, isSessionExpired } from "@/lib/reportBuilder";
+import {
+  archiveSessionsBeforeDelete,
+  closeSessionAndArchive,
+} from "@/lib/sessionLifecycle";
 
 type RouteContext = { params: Promise<{ code: string }> };
 
@@ -26,6 +32,16 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
 
     if (!session) {
       return NextResponse.json({ error: "Сессия не найдена" }, { status: 404 });
+    }
+
+    let currentStatus = session.status;
+    if (currentStatus === "ACTIVE" && isSessionExpired(session.createdAt)) {
+      await closeSessionAndArchive(
+        session.code,
+        "AUTO_24H",
+        getSessionExpiresAt(session.createdAt)
+      );
+      currentStatus = "FINISHED";
     }
 
     const currentQuestion = session.quiz.questions[session.currentQuestionIdx] ?? null;
@@ -62,7 +78,9 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
     return NextResponse.json({
       id: session.id,
       code: session.code,
-      status: session.status,
+      status: currentStatus,
+      createdAt: session.createdAt.toISOString(),
+      expiresAt: getSessionExpiresAt(session.createdAt).toISOString(),
       currentQuestionIdx: session.currentQuestionIdx,
       revealAnswer: session.revealAnswer,
       className: session.class.name,
@@ -95,6 +113,32 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       return NextResponse.json({ error: "Сессия не найдена" }, { status: 404 });
     }
 
+    // Если сессия просрочена (>24ч), автоматически закрываем и архивируем
+    if (session.status === "ACTIVE" && isSessionExpired(session.createdAt)) {
+      const archived = await closeSessionAndArchive(
+        code,
+        "AUTO_24H",
+        getSessionExpiresAt(session.createdAt)
+      );
+      if (body.status === "FINISHED") {
+        return NextResponse.json(archived?.session ?? { ...session, status: "FINISHED" });
+      }
+      return NextResponse.json(
+        { error: "Сессия автоматически завершена (истекли 24 часа)" },
+        { status: 409 }
+      );
+    }
+
+    // Явное закрытие сессии — сохраняем полный снапшот в архив
+    if (body.status === "FINISHED") {
+      const archived = await closeSessionAndArchive(code, "MANUAL");
+      return NextResponse.json(archived?.session ?? { ...session, status: "FINISHED" });
+    }
+
+    if (session.status === "FINISHED" && body.status !== "ACTIVE" && body.reset !== true) {
+      return NextResponse.json({ error: "Сессия уже завершена" }, { status: 409 });
+    }
+
     const maxIdx = Math.max(0, session.quiz.questions.length - 1);
     const dataToUpdate: {
       currentQuestionIdx?: number;
@@ -109,8 +153,8 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
     if (typeof body.revealAnswer === "boolean") {
       dataToUpdate.revealAnswer = body.revealAnswer;
     }
-    if (body.status === "ACTIVE" || body.status === "FINISHED") {
-      dataToUpdate.status = body.status;
+    if (body.status === "ACTIVE") {
+      dataToUpdate.status = "ACTIVE";
     }
 
     if (typeof body.resetQuestionId === "string") {
@@ -147,7 +191,8 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
 export async function DELETE(req: NextRequest, { params }: RouteContext) {
   try {
     const { code } = await params;
-    const teacherId = req.nextUrl.searchParams.get("teacherId");
+    const cookieActor = await getAuthenticatedTeacher(req);
+    const teacherId = cookieActor?.id ?? req.nextUrl.searchParams.get("teacherId");
 
     if (!teacherId) {
       return NextResponse.json({ error: "Требуется авторизация" }, { status: 401 });
@@ -167,6 +212,12 @@ export async function DELETE(req: NextRequest, { params }: RouteContext) {
         { status: 403 }
       );
     }
+
+    // Перед удалением живой сессии сохраняем результаты в архив (если были ответы)
+    await archiveSessionsBeforeDelete(
+      { code },
+      { onlyWithResponses: true, closeReason: "ARCHIVED_ON_DELETE" }
+    );
 
     await prisma.session.delete({ where: { code } });
     return NextResponse.json({ deleted: true });

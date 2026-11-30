@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AnswerOption } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { getSessionExpiresAt, isSessionExpired } from "@/lib/reportBuilder";
+import { closeSessionAndArchive } from "@/lib/sessionLifecycle";
 
 type RouteContext = { params: Promise<{ code: string }> };
 
@@ -35,6 +37,19 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
     if (!session) {
       return NextResponse.json({ error: "Сессия не найдена" }, { status: 404 });
     }
+
+    if (session.status === "ACTIVE" && isSessionExpired(session.createdAt)) {
+      await closeSessionAndArchive(
+        session.code,
+        "AUTO_24H",
+        getSessionExpiresAt(session.createdAt)
+      );
+      return NextResponse.json(
+        { error: "Сессия автоматически завершена (прошло 24 часа)" },
+        { status: 409 }
+      );
+    }
+
     if (session.status !== "ACTIVE") {
       return NextResponse.json({ error: "Сессия уже завершена" }, { status: 409 });
     }

@@ -115,10 +115,14 @@ interface ReportData {
   code: string;
   status?: "ACTIVE" | "FINISHED";
   createdAt?: string;
+  closedAt?: string | null;
+  closeReason?: string | null;
+  isArchived?: boolean;
   className: string;
   quizTitle: string;
   quizSubject?: string | null;
   teacherName?: string | null;
+  teacherSubject?: string | null;
   totalQuestions: number;
   totalStudents?: number;
   summary: ReportSummary;
@@ -462,6 +466,19 @@ function ReportContent() {
                   {report.quizSubject}
                 </span>
               )}
+              {report.status === "FINISHED" ? (
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                  {report.closeReason === "AUTO_24H"
+                    ? "Завершена (авто 24ч)"
+                    : report.isArchived
+                    ? "Архив"
+                    : "Завершена"}
+                </span>
+              ) : (
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  Активна
+                </span>
+              )}
               {report.createdAt && (
                 <span className="text-slate-400">{formatDateRu(report.createdAt)}</span>
               )}
@@ -470,7 +487,10 @@ function ReportContent() {
               {report.quizTitle} — Подробный разбор результатов
             </h1>
             {report.teacherName && (
-              <p className="text-xs text-slate-500">Учитель: {report.teacherName}</p>
+              <p className="text-xs text-slate-500">
+                Учитель: {report.teacherName}
+                {report.teacherSubject ? ` (${report.teacherSubject})` : ""}
+              </p>
             )}
           </div>
 
@@ -481,18 +501,22 @@ function ReportContent() {
             >
               <ArrowLeft className="w-4 h-4" /> Главная
             </Link>
-            <Link
-              href={`/board/${report.code}`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium hover:bg-slate-100 transition"
-            >
-              <Monitor className="w-4 h-4" /> На доску
-            </Link>
-            <Link
-              href={`/scan/${report.code}`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs sm:text-sm font-medium hover:bg-indigo-700 transition"
-            >
-              <ScanLine className="w-4 h-4" /> К сканеру
-            </Link>
+            {!report.isArchived && report.status !== "FINISHED" && (
+              <>
+                <Link
+                  href={`/board/${report.code}`}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium hover:bg-slate-100 transition"
+                >
+                  <Monitor className="w-4 h-4" /> На доску
+                </Link>
+                <Link
+                  href={`/scan/${report.code}`}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs sm:text-sm font-medium hover:bg-indigo-700 transition"
+                >
+                  <ScanLine className="w-4 h-4" /> К сканеру
+                </Link>
+              </>
+            )}
             <button
               type="button"
               onClick={handleExportCsv}

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { archiveSessionsBeforeDelete } from "@/lib/sessionLifecycle";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -24,6 +25,12 @@ export async function DELETE(req: NextRequest, { params }: RouteContext) {
     if (!cls) {
       return NextResponse.json({ error: "Класс не найден" }, { status: 404 });
     }
+
+    // Сохраняем в архив результаты всех опросов этого класса перед каскадным удалением
+    await archiveSessionsBeforeDelete(
+      { classId: id },
+      { onlyWithResponses: true, closeReason: "ARCHIVED_ON_DELETE" }
+    );
 
     await prisma.class.delete({ where: { id } });
     return NextResponse.json({ deleted: true });

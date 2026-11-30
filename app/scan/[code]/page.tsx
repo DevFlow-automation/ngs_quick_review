@@ -37,6 +37,8 @@ interface Question {
 
 interface TeacherSession {
   code: string;
+  status: "ACTIVE" | "FINISHED";
+  expiresAt?: string;
   currentQuestionIdx: number;
   revealAnswer: boolean;
   className: string;
@@ -132,30 +134,6 @@ function ScanContent() {
 
   const currentQuestion = session?.questions[session.currentQuestionIdx] ?? null;
 
-  useEffect(() => {
-    if (!code || !currentQuestion) return;
-    const timer = setInterval(async () => {
-      if (pendingBatchRef.current.size === 0) return;
-      const scans = Array.from(pendingBatchRef.current.entries()).map(([markerId, answer]) => ({
-        markerId,
-        answer,
-      }));
-      pendingBatchRef.current.clear();
-
-      try {
-        await fetch(`/api/sessions/${code}/scan`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ questionId: currentQuestion.id, scans }),
-        });
-      } catch {
-        scans.forEach((s) => pendingBatchRef.current.set(s.markerId, s.answer));
-      }
-    }, 500);
-
-    return () => clearInterval(timer);
-  }, [code, currentQuestion]);
-
   const stopCamera = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
@@ -168,6 +146,35 @@ function ScanContent() {
     }
     setCameraActive(false);
   }, []);
+
+  useEffect(() => {
+    if (!code || !currentQuestion) return;
+    const timer = setInterval(async () => {
+      if (pendingBatchRef.current.size === 0) return;
+      const scans = Array.from(pendingBatchRef.current.entries()).map(([markerId, answer]) => ({
+        markerId,
+        answer,
+      }));
+      pendingBatchRef.current.clear();
+
+      try {
+        const res = await fetch(`/api/sessions/${code}/scan`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ questionId: currentQuestion.id, scans }),
+        });
+        if (res.status === 409) {
+          stopCamera();
+          setStatusMsg("Сессия завершена — сканирование остановлено.");
+          await loadSession();
+        }
+      } catch {
+        scans.forEach((s) => pendingBatchRef.current.set(s.markerId, s.answer));
+      }
+    }, 500);
+
+    return () => clearInterval(timer);
+  }, [code, currentQuestion, loadSession, stopCamera]);
 
   useEffect(() => {
     return () => stopCamera();
@@ -279,6 +286,7 @@ function ScanContent() {
     revealAnswer?: boolean;
     reset?: boolean;
     resetQuestionId?: string;
+    status?: "ACTIVE" | "FINISHED";
   }) {
     if (!code) return;
     stopCamera();
@@ -290,6 +298,8 @@ function ScanContent() {
     });
     await loadSession();
   }
+
+  const isFinished = session?.status === "FINISHED";
 
   return (
     <div className="min-h-screen bg-slate-950 text-white p-4 max-w-2xl mx-auto space-y-4">
@@ -317,17 +327,32 @@ function ScanContent() {
               : "Загрузка..."}
           </div>
         </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            disabled={!currentQuestion}
-            onClick={() =>
-              currentQuestion && updateSession({ resetQuestionId: currentQuestion.id })
-            }
-            className="px-3 py-1.5 rounded-lg bg-rose-900/60 hover:bg-rose-800 text-rose-200 text-xs font-medium disabled:opacity-40"
-          >
-            Сбросить вопрос
-          </button>
+        <div className="flex flex-wrap gap-2">
+          {!isFinished && (
+            <>
+              <button
+                type="button"
+                disabled={!currentQuestion}
+                onClick={() =>
+                  currentQuestion && updateSession({ resetQuestionId: currentQuestion.id })
+                }
+                className="px-3 py-1.5 rounded-lg bg-rose-900/60 hover:bg-rose-800 text-rose-200 text-xs font-medium disabled:opacity-40"
+              >
+                Сбросить вопрос
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm("Завершить сессию и сохранить результаты в архив?")) {
+                    updateSession({ status: "FINISHED" });
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+              >
+                Завершить
+              </button>
+            </>
+          )}
           <Link
             href={`/report/${code}`}
             className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium"
@@ -337,7 +362,24 @@ function ScanContent() {
         </div>
       </header>
 
-      {currentQuestion && (
+      {isFinished && (
+        <div className="rounded-2xl bg-amber-950/60 border border-amber-700/70 p-4 text-sm text-amber-100 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="font-bold">Сессия завершена</div>
+            <div className="text-xs text-amber-200/80">
+              Сканирование закрыто. Все результаты сохранены в архив.
+            </div>
+          </div>
+          <Link
+            href={`/report/${code}`}
+            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+          >
+            Открыть отчёт
+          </Link>
+        </div>
+      )}
+
+      {currentQuestion && !isFinished && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-3">
           <p className="text-sm text-slate-200 font-medium">{currentQuestion.text}</p>
           <div className="flex flex-wrap gap-2">
@@ -370,6 +412,7 @@ function ScanContent() {
         </div>
       )}
 
+      {!isFinished && (
       <div className="bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 relative min-h-[260px] flex items-center justify-center">
         <video
           ref={videoRef}
@@ -390,6 +433,7 @@ function ScanContent() {
           </button>
         )}
       </div>
+      )}
 
       {cameraActive && (
         <button

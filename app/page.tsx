@@ -39,10 +39,20 @@ interface SessionItem {
   status: "ACTIVE" | "FINISHED";
   teacherId: string | null;
   createdAt: string;
+  expiresAt?: string;
+  remainingMs?: number;
   class: { name: string };
   quiz: { title: string; subject: string | null };
-  teacher: { fullName: string } | null;
+  teacher: { fullName: string; subject?: string } | null;
   _count: { responses: number };
+}
+
+function formatRemainingShort(ms?: number): string {
+  if (!ms || ms <= 0) return "истекла";
+  const mins = Math.floor(ms / 60000);
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return h > 0 ? `${h}ч ${m}м` : `${m}м`;
 }
 
 interface DraftQuestion {
@@ -100,6 +110,7 @@ export default function HomePage() {
   const [bulkClassesText, setBulkClassesText] = useState("");
   const [expandedClassId, setExpandedClassId] = useState<string | null>(null);
   const [joinCode, setJoinCode] = useState("");
+  const [sessionListFilter, setSessionListFilter] = useState<"all" | "active">("all");
 
   const loadAll = useCallback(
     async (teacherId?: string) => {
@@ -195,12 +206,33 @@ export default function HomePage() {
     loadAll(data.id);
   }
 
-  function handleLogout() {
+  async function handleLogout() {
     setCurrentTeacher(null);
     try {
       localStorage.removeItem("school_plickers_teacher");
     } catch {}
+    await fetch("/api/teachers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "logout" }),
+    }).catch(() => {});
     loadAll();
+  }
+
+  async function handleCloseSession(code: string) {
+    setStatusMsg(null);
+    const res = await fetch(`/api/sessions/${code}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "FINISHED" }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setStatusMsg(data.error || "Не удалось завершить сессию");
+      return;
+    }
+    setStatusMsg(`Сессия ${code} завершена, результаты сохранены в архив.`);
+    loadAll(currentTeacher?.id);
   }
 
   async function handleLaunchSession() {
@@ -505,6 +537,14 @@ export default function HomePage() {
             >
               Карточки
             </Link>
+            {isAdmin && (
+              <Link
+                href="/admin"
+                className="px-3.5 py-1.5 rounded-lg font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition"
+              >
+                Админ-панель
+              </Link>
+            )}
           </nav>
 
           <div className="text-sm">
@@ -588,13 +628,22 @@ export default function HomePage() {
                     <span className="text-xs text-slate-500">Пока нет профилей</span>
                   )}
                 </form>
-                <button
-                  type="button"
-                  onClick={() => setShowNewTeacher(true)}
-                  className="text-sm text-indigo-600 font-medium hover:underline"
-                >
-                  + Новый учитель
-                </button>
+                {teachers.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewTeacher(true)}
+                    className="text-sm text-indigo-600 font-medium hover:underline"
+                  >
+                    + Создать администратора
+                  </button>
+                ) : (
+                  <Link
+                    href="/admin"
+                    className="text-xs font-medium text-slate-500 hover:text-indigo-600 transition"
+                  >
+                    Вход в админ-панель →
+                  </Link>
+                )}
               </div>
             ) : (
               <form onSubmit={handleCreateTeacher} className="flex flex-wrap items-end gap-3">
@@ -737,10 +786,46 @@ export default function HomePage() {
             </section>
 
             <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="p-4 border-b border-slate-200 font-semibold">Недавние опросы</div>
+              <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold">Недавние опросы</div>
+                  <div className="text-xs text-slate-500">
+                    Открытые сессии автоматически закрываются через 24 часа, а результаты сохраняются в архив
+                  </div>
+                </div>
+                <div className="flex bg-slate-100 p-0.5 rounded-lg text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setSessionListFilter("all")}
+                    className={`px-2.5 py-1 rounded-md transition ${
+                      sessionListFilter === "all"
+                        ? "bg-white shadow-xs text-slate-900"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    Все ({sessions.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSessionListFilter("active")}
+                    className={`px-2.5 py-1 rounded-md transition ${
+                      sessionListFilter === "active"
+                        ? "bg-white shadow-xs text-emerald-700"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    Открытые ({sessions.filter((s) => s.status === "ACTIVE").length})
+                  </button>
+                </div>
+              </div>
               <div className="divide-y divide-slate-100">
-                {sessions.map((s) => {
-                  const canDelete =
+                {sessions
+                  .filter((s) =>
+                    sessionListFilter === "active" ? s.status === "ACTIVE" : true
+                  )
+                  .map((s) => {
+                  const isActive = s.status === "ACTIVE";
+                  const canManage =
                     Boolean(currentTeacher) &&
                     (isAdmin || s.teacherId === currentTeacher?.id);
                   return (
@@ -749,10 +834,19 @@ export default function HomePage() {
                       className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50"
                     >
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100">
                             {s.code}
                           </span>
+                          {isActive ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
+                              Открыта • {formatRemainingShort(s.remainingMs)}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">
+                              Завершена
+                            </span>
+                          )}
                           <span className="font-semibold text-slate-900">
                             {s.class.name} — {s.quiz.title}
                           </span>
@@ -763,25 +857,38 @@ export default function HomePage() {
                         </div>
                       </div>
                       <div className="flex flex-wrap gap-2 text-xs font-medium">
-                        <Link
-                          href={`/board/${s.code}`}
-                          className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100"
-                        >
-                          Доска
-                        </Link>
-                        <Link
-                          href={`/scan/${s.code}`}
-                          className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
-                        >
-                          Сканер
-                        </Link>
+                        {isActive && (
+                          <>
+                            <Link
+                              href={`/board/${s.code}`}
+                              className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100"
+                            >
+                              Доска
+                            </Link>
+                            <Link
+                              href={`/scan/${s.code}`}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
+                            >
+                              Сканер
+                            </Link>
+                          </>
+                        )}
                         <Link
                           href={`/report/${s.code}`}
                           className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
                         >
                           Отчёт
                         </Link>
-                        {canDelete && (
+                        {isActive && canManage && (
+                          <button
+                            type="button"
+                            onClick={() => handleCloseSession(s.code)}
+                            className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100"
+                          >
+                            Завершить
+                          </button>
+                        )}
+                        {canManage && (
                           <button
                             type="button"
                             onClick={() => handleDeleteSession(s.code)}

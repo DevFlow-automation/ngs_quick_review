@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { archiveSessionsBeforeDelete } from "@/lib/sessionLifecycle";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -26,6 +27,12 @@ export async function DELETE(req: NextRequest, { params }: RouteContext) {
         { status: 403 }
       );
     }
+
+    // Сохраняем в архив результаты всех опросов по этому тесту перед каскадным удалением
+    await archiveSessionsBeforeDelete(
+      { quizId: id },
+      { onlyWithResponses: true, closeReason: "ARCHIVED_ON_DELETE" }
+    );
 
     await prisma.quiz.delete({ where: { id } });
     return NextResponse.json({ deleted: true });

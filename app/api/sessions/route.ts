@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getSessionExpiresAt } from "@/lib/reportBuilder";
+import { expireStaleSessions } from "@/lib/sessionLifecycle";
 
 function generateShortCode(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -12,17 +14,36 @@ function generateShortCode(): string {
 
 export async function GET() {
   try {
+    await expireStaleSessions();
+
     const sessions = await prisma.session.findMany({
-      take: 20,
-      orderBy: { createdAt: "desc" },
+      take: 30,
+      orderBy: [{ status: "asc" }, { createdAt: "desc" }],
       include: {
         class: { select: { name: true } },
-        quiz: { select: { title: true, subject: true } },
-        teacher: { select: { fullName: true } },
+        quiz: {
+          select: {
+            title: true,
+            subject: true,
+            _count: { select: { questions: true } },
+          },
+        },
+        teacher: { select: { fullName: true, subject: true } },
         _count: { select: { responses: true } },
       },
     });
-    return NextResponse.json(sessions);
+
+    const nowMs = Date.now();
+    const enriched = sessions.map((s) => {
+      const expiresAt = getSessionExpiresAt(s.createdAt);
+      return {
+        ...s,
+        expiresAt: expiresAt.toISOString(),
+        remainingMs: s.status === "ACTIVE" ? Math.max(0, expiresAt.getTime() - nowMs) : 0,
+      };
+    });
+
+    return NextResponse.json(enriched);
   } catch (error) {
     console.error("GET /api/sessions error:", error);
     return NextResponse.json({ error: "Ошибка загрузки сессий" }, { status: 500 });
@@ -59,7 +80,13 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return NextResponse.json(session, { status: 201 });
+    return NextResponse.json(
+      {
+        ...session,
+        expiresAt: getSessionExpiresAt(session.createdAt).toISOString(),
+      },
+      { status: 201 }
+    );
   } catch (error) {
     console.error("POST /api/sessions error:", error);
     return NextResponse.json({ error: "Ошибка запуска сессии" }, { status: 500 });

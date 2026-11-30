@@ -112,6 +112,11 @@ function BoardContent() {
           </div>
 
           <div className="flex items-center gap-4">
+            {data.status === "FINISHED" && (
+              <span className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-300 text-xs font-bold uppercase">
+                Сессия завершена
+              </span>
+            )}
             <Link
                           href="/"
                           className="px-4 py-2 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-sm font-medium transition"
