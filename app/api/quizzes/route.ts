@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AnswerOption } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { getAuthenticatedTeacher } from "@/lib/adminAuth";
 
 interface QuestionInput {
   text: string;
@@ -14,13 +15,15 @@ interface QuestionInput {
 const VALID_OPTIONS = new Set(["A", "B", "C", "D"]);
 
 export async function GET(req: NextRequest) {
-  try {
-    const teacherId = req.nextUrl.searchParams.get("teacherId");
+  const authTeacher = await getAuthenticatedTeacher(req);
+  const teacherIdParam = req.nextUrl.searchParams.get("teacherId")?.trim() || null;
+  const effectiveTeacherId = authTeacher?.id ?? teacherIdParam;
 
+  try {
     const quizzes = await prisma.quiz.findMany({
-      where: teacherId
-        ? { OR: [{ teacherId }, { isShared: true }, { teacherId: null }] }
-        : undefined,
+      where: effectiveTeacherId
+        ? { OR: [{ teacherId: effectiveTeacherId }, { isShared: true }, { teacherId: null }] }
+        : { OR: [{ isShared: true }, { teacherId: null }] },
       orderBy: { createdAt: "desc" },
       include: {
         teacher: { select: { id: true, fullName: true } },
@@ -36,6 +39,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const authTeacher = await getAuthenticatedTeacher(req);
   try {
     const body = await req.json();
     const { title, subject, teacherId, isShared, questions } = body as {
@@ -74,7 +78,7 @@ export async function POST(req: NextRequest) {
       data: {
         title: title.trim(),
         subject: subject?.trim() || null,
-        teacherId: teacherId || null,
+        teacherId: authTeacher?.id ?? (teacherId || null),
         isShared: Boolean(isShared),
         questions: {
           create: questions.map((q, idx) => ({
