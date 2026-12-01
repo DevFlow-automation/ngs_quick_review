@@ -4,6 +4,14 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Script from "next/script";
 import Link from "next/link";
+import { Volume2, VolumeX } from "lucide-react";
+import {
+  playAllAnsweredChime,
+  playScanBeep,
+  readSoundEnabledPref,
+  unlockScanAudio,
+  writeSoundEnabledPref,
+} from "@/lib/scanSound";
 
 declare global {
   interface Window {
@@ -80,6 +88,7 @@ function ScanContent() {
   const [isStarting, setIsStarting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [localScans, setLocalScans] = useState<Record<number, AnswerLetter>>({});
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -89,6 +98,29 @@ function ScanContent() {
   const stabilityRef = useRef(new Map<number, AnswerLetter[]>());
   const lockedRef = useRef(new Map<number, AnswerLetter>());
   const pendingBatchRef = useRef(new Map<number, AnswerLetter>());
+  const soundEnabledRef = useRef<boolean>(true);
+  const totalStudentsRef = useRef<number>(0);
+
+  useEffect(() => {
+    const saved = readSoundEnabledPref(true);
+    setSoundEnabled(saved);
+    soundEnabledRef.current = saved;
+  }, []);
+
+  useEffect(() => {
+    totalStudentsRef.current = session?.students.length ?? 0;
+  }, [session?.students.length]);
+
+  const toggleSound = async () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    soundEnabledRef.current = next;
+    writeSoundEnabledPref(next);
+    if (next) {
+      await unlockScanAudio();
+      playScanBeep();
+    }
+  };
 
   const loadSession = useCallback(async () => {
     if (!code) return;
@@ -190,6 +222,9 @@ function ScanContent() {
     setIsStarting(true);
     stopCamera();
     setStatusMsg("");
+    if (soundEnabledRef.current) {
+      void unlockScanAudio();
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -266,6 +301,18 @@ function ScanContent() {
               lockedRef.current.set(m.id, answer);
               pendingBatchRef.current.set(m.id, answer);
               setLocalScans((prev) => ({ ...prev, [m.id]: answer }));
+
+              if (soundEnabledRef.current && student) {
+                const total = totalStudentsRef.current;
+                const scannedClassCount = Array.from(lockedRef.current.keys()).filter((id) =>
+                  studentByMarker.has(id)
+                ).length;
+                if (total > 0 && scannedClassCount >= total) {
+                  playAllAnsweredChime({ vibrate: true });
+                } else {
+                  playScanBeep({ vibrate: true });
+                }
+              }
             }
           });
         }
@@ -328,6 +375,19 @@ function ScanContent() {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={toggleSound}
+            title={soundEnabled ? "Выключить звук сканирования" : "Включить звук сканирования"}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition ${
+              soundEnabled
+                ? "bg-emerald-900/50 border border-emerald-700/60 text-emerald-200 hover:bg-emerald-800/60"
+                : "bg-slate-800 border border-slate-700 text-slate-400 hover:bg-slate-700"
+            }`}
+          >
+            {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span>{soundEnabled ? "Звук" : "Без звука"}</span>
+          </button>
           {!isFinished && (
             <>
               <button

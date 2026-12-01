@@ -1,8 +1,17 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
+import { Volume2, VolumeX } from "lucide-react";
+import {
+  isAudioUnlocked,
+  playAllAnsweredChime,
+  playScanBeep,
+  readSoundEnabledPref,
+  unlockScanAudio,
+  writeSoundEnabledPref,
+} from "@/lib/scanSound";
 
 interface Student {
   id: string;
@@ -43,6 +52,50 @@ function BoardContent() {
   const { code } = useParams<{ code: string }>();
   const [data, setData] = useState<BoardData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [audioReady, setAudioReady] = useState<boolean>(false);
+
+  const soundEnabledRef = useRef<boolean>(true);
+  const initializedRef = useRef<boolean>(false);
+  const prevQuestionIdxRef = useRef<number | null>(null);
+  const seenStudentIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const saved = readSoundEnabledPref(true);
+    setSoundEnabled(saved);
+    soundEnabledRef.current = saved;
+    setAudioReady(isAudioUnlocked());
+
+    const handleFirstGesture = async () => {
+      if (!soundEnabledRef.current) return;
+      const ok = await unlockScanAudio();
+      if (ok) setAudioReady(true);
+    };
+    window.addEventListener("pointerdown", handleFirstGesture, { passive: true });
+    window.addEventListener("keydown", handleFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", handleFirstGesture);
+      window.removeEventListener("keydown", handleFirstGesture);
+    };
+  }, []);
+
+  const handleToggleSound = async () => {
+    if (soundEnabled && !audioReady) {
+      const ok = await unlockScanAudio();
+      setAudioReady(ok);
+      if (ok) playScanBeep();
+      return;
+    }
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    soundEnabledRef.current = next;
+    writeSoundEnabledPref(next);
+    if (next) {
+      const ok = await unlockScanAudio();
+      setAudioReady(ok);
+      if (ok) playScanBeep();
+    }
+  };
 
   useEffect(() => {
     if (!code) return;
@@ -54,6 +107,31 @@ function BoardContent() {
         if (!res.ok) throw new Error("Сессия не найдена");
         const json: BoardData = await res.json();
         if (active) {
+          if (!initializedRef.current || prevQuestionIdxRef.current !== json.currentQuestionIdx) {
+            initializedRef.current = true;
+            prevQuestionIdxRef.current = json.currentQuestionIdx;
+            seenStudentIdsRef.current = new Set(json.responses.map((r) => r.studentId));
+          } else {
+            // If responses were reset (count dropped), sync the seen set silently
+            const currentIds = new Set(json.responses.map((r) => r.studentId));
+            let newlyScanned = 0;
+            currentIds.forEach((id) => {
+              if (!seenStudentIdsRef.current.has(id)) {
+                newlyScanned += 1;
+              }
+            });
+            seenStudentIdsRef.current = currentIds;
+
+            if (newlyScanned > 0 && soundEnabledRef.current) {
+              const total = json.students.length;
+              const played =
+                total > 0 && currentIds.size >= total
+                  ? playAllAnsweredChime()
+                  : playScanBeep();
+              if (played) setAudioReady(true);
+            }
+          }
+
           setData(json);
           setError(null);
         }
@@ -111,12 +189,35 @@ function BoardContent() {
             <h1 className="text-xl md:text-2xl font-bold text-slate-100">{data.quizTitle}</h1>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
             {data.status === "FINISHED" && (
               <span className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-300 text-xs font-bold uppercase">
                 Сессия завершена
               </span>
             )}
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              title={
+                !soundEnabled
+                  ? "Включить звук ответов"
+                  : !audioReady
+                  ? "Нажмите, чтобы активировать звук в браузере"
+                  : "Выключить звук ответов"
+              }
+              className={`px-3.5 py-2 rounded-xl border text-sm font-medium inline-flex items-center gap-1.5 transition ${
+                !soundEnabled
+                  ? "border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800"
+                  : audioReady
+                  ? "border-emerald-700/70 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/60"
+                  : "border-amber-600/70 bg-amber-950/60 text-amber-200 hover:bg-amber-900/60"
+              }`}
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              <span>
+                {!soundEnabled ? "Без звука" : audioReady ? "Звук вкл" : "Включить звук"}
+              </span>
+            </button>
             <Link
                           href="/"
                           className="px-4 py-2 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-sm font-medium transition"
