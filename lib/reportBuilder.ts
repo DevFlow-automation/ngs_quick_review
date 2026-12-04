@@ -50,6 +50,7 @@ export interface StudentRow {
   studentId: string;
   fullName: string;
   markerId: number;
+  isAbsent?: boolean;
   correctCount: number;
   wrongCount: number;
   unansweredCount: number;
@@ -61,6 +62,9 @@ export interface StudentRow {
 export interface ReportSummary {
   avgScorePercent: number;
   totalStudents: number;
+  classTotalStudents?: number;
+  absentCount?: number;
+  absentStudents?: StudentBrief[];
   participatedStudents: number;
   totalResponses: number;
   totalCorrect: number;
@@ -103,6 +107,9 @@ export interface SessionReportPayload {
   teacherSubject?: string | null;
   totalQuestions: number;
   totalStudents: number;
+  classTotalStudents?: number;
+  absentStudentIds?: string[];
+  canEditAttendance?: boolean;
   summary: ReportSummary;
   studentMatrix: StudentRow[];
   questionStats: QuestionStat[];
@@ -112,6 +119,7 @@ export interface SessionWithReportRelations {
   id: string;
   code: string;
   status: "ACTIVE" | "FINISHED";
+  absentStudentIds?: string[];
   createdAt: Date;
   class: {
     name: string;
@@ -183,21 +191,37 @@ export function buildSessionReport(
     closedAt?: Date | null;
     closeReason?: SessionCloseReason | null;
     isArchived?: boolean;
+    canEditAttendance?: boolean;
   }
 ): SessionReportPayload {
   const totalQuestions = session.quiz.questions.length;
-  const totalStudents = session.class.students.length;
+  const classTotalStudents = session.class.students.length;
+  const validStudentIds = new Set(session.class.students.map((s) => s.id));
+  const absentSet = new Set(
+    (session.absentStudentIds ?? []).filter((id) => validStudentIds.has(id))
+  );
+  const presentStudents = session.class.students.filter((s) => !absentSet.has(s.id));
+  const absentStudentsBrief: StudentBrief[] = session.class.students
+    .filter((s) => absentSet.has(s.id))
+    .map((s) => ({
+      studentId: s.id,
+      fullName: s.fullName,
+      markerId: s.markerId,
+    }));
+  const totalStudents = presentStudents.length;
+
   const responseMap = new Map(
     session.responses.map((r) => [`${r.studentId}_${r.questionId}`, r])
   );
 
   const studentMatrix: StudentRow[] = session.class.students.map((student) => {
+    const isAbsent = absentSet.has(student.id);
     let correctCount = 0;
     let wrongCount = 0;
     let answeredCount = 0;
 
     const answers: StudentAnswerDetail[] = session.quiz.questions.map((q) => {
-      const resp = responseMap.get(`${student.id}_${q.id}`);
+      const resp = isAbsent ? undefined : responseMap.get(`${student.id}_${q.id}`);
       const answerKey = (resp?.answer as OptionKey | undefined) ?? null;
       if (resp) {
         answeredCount++;
@@ -218,14 +242,15 @@ export function buildSessionReport(
       };
     });
 
-    const unansweredCount = Math.max(0, totalQuestions - answeredCount);
+    const unansweredCount = isAbsent ? 0 : Math.max(0, totalQuestions - answeredCount);
     const scorePercent =
-      totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0;
+      !isAbsent && totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0;
 
     return {
       studentId: student.id,
       fullName: student.fullName,
       markerId: student.markerId,
+      isAbsent,
       correctCount,
       wrongCount,
       unansweredCount,
@@ -234,6 +259,8 @@ export function buildSessionReport(
       answers,
     };
   });
+
+  const presentRows = studentMatrix.filter((s) => !s.isAbsent);
 
   const questionStats: QuestionStat[] = session.quiz.questions.map((q) => {
     const optionTexts: Record<OptionKey, string> = {
@@ -255,7 +282,7 @@ export function buildSessionReport(
     const wrongStudents: WrongStudentItem[] = [];
     const unansweredStudents: StudentBrief[] = [];
 
-    for (const st of session.class.students) {
+    for (const st of presentStudents) {
       const resp = responseMap.get(`${st.id}_${q.id}`);
       const brief: StudentBrief = {
         studentId: st.id,
@@ -320,22 +347,23 @@ export function buildSessionReport(
     };
   });
 
-  const participatedStudents = studentMatrix.filter((s) => s.answeredCount > 0).length;
+  const participatedStudents = presentRows.filter((s) => s.answeredCount > 0).length;
   const avgScorePercent =
     totalStudents > 0
       ? Math.round(
-          studentMatrix.reduce((acc, s) => acc + s.scorePercent, 0) / totalStudents
+          presentRows.reduce((acc, s) => acc + s.scorePercent, 0) / totalStudents
         )
       : 0;
-  const totalResponses = session.responses.length;
-  const totalCorrect = session.responses.filter((r) => r.isCorrect).length;
+  const presentResponses = session.responses.filter((r) => !absentSet.has(r.studentId));
+  const totalResponses = presentResponses.length;
+  const totalCorrect = presentResponses.filter((r) => r.isCorrect).length;
   const totalWrong = totalResponses - totalCorrect;
 
   const distribution = {
-    excellent: studentMatrix.filter((s) => s.scorePercent >= 85).length,
-    good: studentMatrix.filter((s) => s.scorePercent >= 70 && s.scorePercent < 85).length,
-    needsWork: studentMatrix.filter((s) => s.scorePercent >= 50 && s.scorePercent < 70).length,
-    critical: studentMatrix.filter((s) => s.scorePercent < 50).length,
+    excellent: presentRows.filter((s) => s.scorePercent >= 85).length,
+    good: presentRows.filter((s) => s.scorePercent >= 70 && s.scorePercent < 85).length,
+    needsWork: presentRows.filter((s) => s.scorePercent >= 50 && s.scorePercent < 70).length,
+    critical: presentRows.filter((s) => s.scorePercent < 50).length,
   };
 
   const answeredQuestions = questionStats.filter((q) => q.answeredCount > 0);
@@ -360,6 +388,7 @@ export function buildSessionReport(
     closedAt: options?.closedAt ? options.closedAt.toISOString() : null,
     closeReason: options?.closeReason ?? null,
     isArchived: options?.isArchived ?? false,
+    canEditAttendance: options?.canEditAttendance,
     className: session.class.name,
     quizTitle: session.quiz.title,
     quizSubject: session.quiz.subject,
@@ -368,9 +397,14 @@ export function buildSessionReport(
     teacherSubject: session.teacher?.subject ?? null,
     totalQuestions,
     totalStudents,
+    classTotalStudents,
+    absentStudentIds: Array.from(absentSet),
     summary: {
       avgScorePercent,
       totalStudents,
+      classTotalStudents,
+      absentCount: absentStudentsBrief.length,
+      absentStudents: absentStudentsBrief,
       participatedStudents,
       totalResponses,
       totalCorrect,

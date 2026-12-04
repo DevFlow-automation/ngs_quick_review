@@ -80,13 +80,23 @@ export function ArchiveDetailModal({
   const report = record.reportData;
   const summary = report.summary;
 
+  const absentCount =
+    summary.absentCount ?? report.studentMatrix.filter((s) => s.isAbsent).length;
+
   const questions = onlyMistakes
     ? report.questionStats.filter((q) => q.wrongCount > 0)
     : report.questionStats;
 
   const students = [...report.studentMatrix]
-    .filter((s) => (!onlyMistakes ? true : s.wrongCount > 0 || s.unansweredCount > 0))
-    .sort((a, b) => a.scorePercent - b.scorePercent || b.wrongCount - a.wrongCount);
+    .filter((s) =>
+      !onlyMistakes ? true : !s.isAbsent && (s.wrongCount > 0 || s.unansweredCount > 0)
+    )
+    .sort((a, b) => {
+      const aAbs = a.isAbsent ? 1 : 0;
+      const bAbs = b.isAbsent ? 1 : 0;
+      if (aAbs !== bAbs) return aAbs - bAbs;
+      return a.scorePercent - b.scorePercent || b.wrongCount - a.wrongCount;
+    });
 
   return (
     <div
@@ -161,6 +171,11 @@ export function ArchiveDetailModal({
             <div className="text-xl font-extrabold text-slate-900 mt-0.5">
               {summary.participatedStudents} / {summary.totalStudents}
             </div>
+            {absentCount > 0 && (
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Отсутствовали: {absentCount}
+              </div>
+            )}
           </div>
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
             <div className="text-[11px] font-semibold uppercase text-slate-500">
@@ -372,6 +387,26 @@ export function ArchiveDetailModal({
             </div>
           ) : (
             students.map((st) => {
+              if (st.isAbsent) {
+                return (
+                  <div
+                    key={st.studentId}
+                    className="bg-slate-50/80 rounded-2xl border border-slate-200 border-dashed p-4 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-200/70 font-mono text-xs font-bold text-slate-500">
+                        #{st.markerId}
+                      </span>
+                      <span className="font-bold text-slate-500 line-through text-sm">
+                        {st.fullName}
+                      </span>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full border border-slate-300 bg-slate-100 text-slate-600 text-xs font-bold">
+                      Отсутствовал
+                    </span>
+                  </div>
+                );
+              }
               const mistakes = st.answers.filter((a) => a.isCorrect === false);
               const missed = st.answers.filter((a) => a.answer === null);
               return (

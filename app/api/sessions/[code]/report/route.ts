@@ -10,12 +10,14 @@ import {
 import {
   closeSessionAndArchive,
   ensureArchiveTable,
+  ensureSessionAttendanceColumn,
 } from "@/lib/sessionLifecycle";
 
 type RouteContext = { params: Promise<{ code: string }> };
 
 export async function GET(_req: NextRequest, { params }: RouteContext) {
   try {
+    await ensureSessionAttendanceColumn();
     const { code } = await params;
 
     const session = await prisma.session.findUnique({
@@ -46,6 +48,7 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
         closedAt: archive.closedAt.toISOString(),
         closeReason: archive.closeReason as SessionCloseReason,
         isArchived: true,
+        canEditAttendance: false,
         teacherName: archivedReport.teacherName ?? archive.teacherName,
         teacherSubject: archivedReport.teacherSubject ?? archive.teacherSubject,
       });
@@ -77,6 +80,7 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
       closedAt,
       closeReason,
       isArchived: false,
+      canEditAttendance: true,
     });
 
     // Если учитель был удалён позже, подтягиваем его сохранённое ФИО из архива

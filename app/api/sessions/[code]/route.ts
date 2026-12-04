@@ -5,12 +5,16 @@ import { getSessionExpiresAt, isSessionExpired } from "@/lib/reportBuilder";
 import {
   archiveSessionsBeforeDelete,
   closeSessionAndArchive,
+  ensureSessionAttendanceColumn,
+  saveSessionSnapshot,
 } from "@/lib/sessionLifecycle";
+import type { SessionCloseReason } from "@/lib/reportBuilder";
 
 type RouteContext = { params: Promise<{ code: string }> };
 
 export async function GET(req: NextRequest, { params }: RouteContext) {
   try {
+    await ensureSessionAttendanceColumn();
     const { code } = await params;
     const isTeacher = req.nextUrl.searchParams.get("role") === "teacher";
 
@@ -83,6 +87,7 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
       expiresAt: getSessionExpiresAt(session.createdAt).toISOString(),
       currentQuestionIdx: session.currentQuestionIdx,
       revealAnswer: session.revealAnswer,
+      absentStudentIds: session.absentStudentIds ?? [],
       className: session.class.name,
       quizTitle: session.quiz.title,
       students: session.class.students,
@@ -101,16 +106,96 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
 
 export async function PATCH(req: NextRequest, { params }: RouteContext) {
   try {
+    await ensureSessionAttendanceColumn();
     const { code } = await params;
     const body = await req.json();
 
     const session = await prisma.session.findUnique({
       where: { code },
-      include: { quiz: { include: { questions: true } } },
+      include: {
+        class: { include: { students: { orderBy: { markerId: "asc" } } } },
+        quiz: { include: { questions: { orderBy: { order: "asc" } } } },
+        teacher: { select: { id: true, fullName: true, subject: true } },
+        responses: true,
+      },
     });
 
     if (!session) {
       return NextResponse.json({ error: "Сессия не найдена" }, { status: 404 });
+    }
+
+    const hasAttendanceUpdate =
+      typeof body.toggleAbsentStudentId === "string" ||
+      Array.isArray(body.setAbsentStudentIds) ||
+      Array.isArray(body.markAbsentStudentIds) ||
+      Array.isArray(body.unmarkAbsentStudentIds);
+
+    const hasSessionControlUpdate =
+      typeof body.currentQuestionIdx === "number" ||
+      typeof body.revealAnswer === "boolean" ||
+      typeof body.resetQuestionId === "string" ||
+      body.reset === true ||
+      body.status === "ACTIVE" ||
+      body.status === "FINISHED";
+
+    // Вычисляем новый список отсутствующих (разрешаем менять даже для завершённых сессий, чтобы поправить отчёт)
+    let nextAbsentStudentIds: string[] | undefined;
+    if (hasAttendanceUpdate) {
+      const validIds = new Set(session.class.students.map((s) => s.id));
+      const nextSet = new Set(
+        (session.absentStudentIds ?? []).filter((id) => validIds.has(id))
+      );
+
+      if (Array.isArray(body.setAbsentStudentIds)) {
+        nextSet.clear();
+        for (const id of body.setAbsentStudentIds) {
+          if (typeof id === "string" && validIds.has(id)) nextSet.add(id);
+        }
+      }
+      if (Array.isArray(body.markAbsentStudentIds)) {
+        for (const id of body.markAbsentStudentIds) {
+          if (typeof id === "string" && validIds.has(id)) nextSet.add(id);
+        }
+      }
+      if (Array.isArray(body.unmarkAbsentStudentIds)) {
+        for (const id of body.unmarkAbsentStudentIds) {
+          if (typeof id === "string") nextSet.delete(id);
+        }
+      }
+      if (typeof body.toggleAbsentStudentId === "string" && validIds.has(body.toggleAbsentStudentId)) {
+        if (nextSet.has(body.toggleAbsentStudentId)) {
+          nextSet.delete(body.toggleAbsentStudentId);
+        } else {
+          nextSet.add(body.toggleAbsentStudentId);
+        }
+      }
+
+      nextAbsentStudentIds = Array.from(nextSet);
+    }
+
+    // Если обновляем ТОЛЬКО посещаемость (в том числе у завершённой сессии из /report)
+    if (hasAttendanceUpdate && !hasSessionControlUpdate && nextAbsentStudentIds !== undefined) {
+      const updated = await prisma.session.update({
+        where: { code },
+        data: { absentStudentIds: nextAbsentStudentIds },
+      });
+
+      if (session.status === "FINISHED") {
+        const existingArchive = await prisma.sessionArchive.findUnique({
+          where: { sessionCode: session.code },
+          select: { closedAt: true, closeReason: true },
+        });
+        await saveSessionSnapshot(
+          { ...session, absentStudentIds: nextAbsentStudentIds },
+          {
+            closedAt: existingArchive?.closedAt ?? new Date(),
+            closeReason: (existingArchive?.closeReason as SessionCloseReason) ?? "MANUAL",
+            statusOverride: "FINISHED",
+          }
+        );
+      }
+
+      return NextResponse.json(updated);
     }
 
     // Если сессия просрочена (>24ч), автоматически закрываем и архивируем
@@ -131,6 +216,12 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
 
     // Явное закрытие сессии — сохраняем полный снапшот в архив
     if (body.status === "FINISHED") {
+      if (nextAbsentStudentIds !== undefined) {
+        await prisma.session.update({
+          where: { code },
+          data: { absentStudentIds: nextAbsentStudentIds },
+        });
+      }
       const archived = await closeSessionAndArchive(code, "MANUAL");
       return NextResponse.json(archived?.session ?? { ...session, status: "FINISHED" });
     }
@@ -144,7 +235,12 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       currentQuestionIdx?: number;
       revealAnswer?: boolean;
       status?: "ACTIVE" | "FINISHED";
+      absentStudentIds?: string[];
     } = {};
+
+    if (nextAbsentStudentIds !== undefined) {
+      dataToUpdate.absentStudentIds = nextAbsentStudentIds;
+    }
 
     if (typeof body.currentQuestionIdx === "number") {
       dataToUpdate.currentQuestionIdx = Math.max(0, Math.min(maxIdx, body.currentQuestionIdx));
@@ -190,6 +286,7 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
 
 export async function DELETE(req: NextRequest, { params }: RouteContext) {
   try {
+    await ensureSessionAttendanceColumn();
     const { code } = await params;
     const cookieActor = await getAuthenticatedTeacher(req);
     const teacherId = cookieActor?.id ?? req.nextUrl.searchParams.get("teacherId");

@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { AnswerOption } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionExpiresAt, isSessionExpired } from "@/lib/reportBuilder";
-import { closeSessionAndArchive } from "@/lib/sessionLifecycle";
+import {
+  closeSessionAndArchive,
+  ensureSessionAttendanceColumn,
+} from "@/lib/sessionLifecycle";
 
 type RouteContext = { params: Promise<{ code: string }> };
 
@@ -15,6 +18,7 @@ const VALID_ANSWERS = new Set<string>(["A", "B", "C", "D"]);
 
 export async function POST(req: NextRequest, { params }: RouteContext) {
   try {
+    await ensureSessionAttendanceColumn();
     const { code } = await params;
     const body = await req.json();
     const { questionId, scans } = body as { questionId?: string; scans?: ScanItem[] };
@@ -65,6 +69,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
 
     const upserts = [];
     const ignoredMarkerIds: number[] = [];
+    const scannedStudentIds = new Set<string>();
 
     for (const item of scans) {
       if (!VALID_ANSWERS.has(item.answer)) continue;
@@ -74,6 +79,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
         continue;
       }
 
+      scannedStudentIds.add(student.id);
       const isCorrect = item.answer === question.correctOption;
 
       upserts.push(
@@ -100,13 +106,28 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       );
     }
 
-    if (upserts.length > 0) {
-      await prisma.$transaction(upserts);
+    // Если отсканирован ученик, ранее отмеченный отсутствующим — автоматически возвращаем его в присутствующие
+    const currentAbsent = session.absentStudentIds ?? [];
+    const restoredStudentIds = currentAbsent.filter((id) => scannedStudentIds.has(id));
+    const txOps = [...upserts];
+    if (restoredStudentIds.length > 0) {
+      const nextAbsent = currentAbsent.filter((id) => !scannedStudentIds.has(id));
+      txOps.push(
+        prisma.session.update({
+          where: { id: session.id },
+          data: { absentStudentIds: nextAbsent },
+        }) as unknown as (typeof upserts)[number]
+      );
+    }
+
+    if (txOps.length > 0) {
+      await prisma.$transaction(txOps);
     }
 
     return NextResponse.json({
       saved: upserts.length,
       ignoredMarkerIds,
+      restoredStudentIds,
     });
   } catch (error) {
     console.error("POST /api/sessions/[code]/scan error:", error);

@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Script from "next/script";
 import Link from "next/link";
-import { CheckCircle2, Users, Volume2, VolumeX } from "lucide-react";
+import { CheckCircle2, RotateCcw, Users, UserX, Volume2, VolumeX } from "lucide-react";
 import {
   playAllAnsweredChime,
   playScanBeep,
@@ -55,6 +55,7 @@ interface TeacherSession {
   expiresAt?: string;
   currentQuestionIdx: number;
   revealAnswer: boolean;
+  absentStudentIds?: string[];
   className: string;
   students: Student[];
   questions: Question[];
@@ -96,6 +97,8 @@ function ScanContent() {
   const [localScans, setLocalScans] = useState<Record<number, AnswerLetter>>({});
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [studentFilter, setStudentFilter] = useState<StudentFilter>("all");
+  const [updatingAbsentId, setUpdatingAbsentId] = useState<string | null>(null);
+  const [bulkUpdatingAbsent, setBulkUpdatingAbsent] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -112,7 +115,8 @@ function ScanContent() {
     status: "ACTIVE" | "FINISHED" | null;
   }>({ questionIdx: null, status: null });
   const soundEnabledRef = useRef<boolean>(true);
-  const totalStudentsRef = useRef<number>(0);
+  const presentStudentsCountRef = useRef<number>(0);
+  const absentIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const saved = readSoundEnabledPref(true);
@@ -121,8 +125,13 @@ function ScanContent() {
   }, []);
 
   useEffect(() => {
-    totalStudentsRef.current = session?.students.length ?? 0;
-  }, [session?.students.length]);
+    const absentSet = new Set(session?.absentStudentIds ?? []);
+    absentIdsRef.current = absentSet;
+    const allStudents = session?.students ?? [];
+    presentStudentsCountRef.current = allStudents.filter(
+      (s) => Boolean(localScans[s.markerId]) || !absentSet.has(s.id)
+    ).length;
+  }, [session?.students, session?.absentStudentIds, localScans]);
 
   const toggleSound = async () => {
     const next = !soundEnabled;
@@ -372,8 +381,24 @@ function ScanContent() {
               pendingBatchRef.current.set(m.id, answer);
               setLocalScans((prev) => ({ ...prev, [m.id]: answer }));
 
+              // Если ученик был отмечен отсутствующим — сразу возвращаем его в присутствующие
+              if (absentIdsRef.current.has(student.id)) {
+                absentIdsRef.current.delete(student.id);
+                presentStudentsCountRef.current += 1;
+                setSession((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        absentStudentIds: (prev.absentStudentIds ?? []).filter(
+                          (id) => id !== student.id
+                        ),
+                      }
+                    : prev
+                );
+              }
+
               if (soundEnabledRef.current) {
-                const total = totalStudentsRef.current;
+                const total = presentStudentsCountRef.current;
                 const scannedClassCount = Array.from(lockedRef.current.keys()).filter((id) =>
                   studentByMarker.has(id)
                 ).length;
@@ -418,10 +443,71 @@ function ScanContent() {
     await loadSession("replace");
   }
 
+  async function toggleAbsent(studentId: string) {
+    if (!code || isFinished) return;
+    syncVersionRef.current += 1;
+    setUpdatingAbsentId(studentId);
+    setSession((prev) => {
+      if (!prev) return prev;
+      const cur = new Set(prev.absentStudentIds ?? []);
+      if (cur.has(studentId)) cur.delete(studentId);
+      else cur.add(studentId);
+      return { ...prev, absentStudentIds: Array.from(cur) };
+    });
+
+    try {
+      await fetch(`/api/sessions/${code}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toggleAbsentStudentId: studentId }),
+      });
+    } finally {
+      setUpdatingAbsentId(null);
+    }
+  }
+
+  async function markRemainingAbsent() {
+    if (!code || isFinished || progress.unansweredStudents.length === 0) return;
+    if (
+      !window.confirm(
+        `Отметить всех оставшихся (${progress.unansweredStudents.length} уч.) отсутствующими?`
+      )
+    ) {
+      return;
+    }
+
+    const idsToMark = progress.unansweredStudents.map((s) => s.id);
+    syncVersionRef.current += 1;
+    setBulkUpdatingAbsent(true);
+    setSession((prev) => {
+      if (!prev) return prev;
+      const cur = new Set(prev.absentStudentIds ?? []);
+      idsToMark.forEach((id) => cur.add(id));
+      return { ...prev, absentStudentIds: Array.from(cur) };
+    });
+
+    try {
+      await fetch(`/api/sessions/${code}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markAbsentStudentIds: idsToMark }),
+      });
+    } finally {
+      setBulkUpdatingAbsent(false);
+    }
+  }
+
   const isFinished = session?.status === "FINISHED";
   const students = session?.students ?? [];
-  const progress = computeClassScanProgress(students, localScans);
-  const filteredStudents = filterScanStudents(students, localScans, studentFilter);
+  const absentStudentIds = session?.absentStudentIds ?? [];
+  const absentSet = new Set(absentStudentIds);
+  const progress = computeClassScanProgress(students, localScans, absentStudentIds);
+  const filteredStudents = filterScanStudents(
+    students,
+    localScans,
+    studentFilter,
+    absentStudentIds
+  );
 
   return (
     <div className="min-h-screen bg-slate-950 text-white p-4 max-w-2xl mx-auto space-y-4">
@@ -520,6 +606,11 @@ function ScanContent() {
               >
                 {progress.answeredCount} / {progress.totalCount}
               </span>
+              {progress.absentCount > 0 && (
+                <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                  н/б: {progress.absentCount}
+                </span>
+              )}
             </div>
             <span
               className={`text-xs font-semibold px-2.5 py-1 rounded-lg ${
@@ -668,9 +759,12 @@ function ScanContent() {
           <div className="flex flex-wrap gap-1.5">
             {(
               [
-                { key: "all", label: `Все (${progress.totalCount})` },
+                { key: "all", label: `Все (${progress.classTotalCount})` },
                 { key: "answered", label: `Ответили (${progress.answeredCount})` },
                 { key: "unanswered", label: `Не ответили (${progress.unansweredCount})` },
+                ...(progress.absentCount > 0
+                  ? [{ key: "absent" as const, label: `Нет (${progress.absentCount})` }]
+                  : []),
               ] as const
             ).map((tab) => {
               const active = studentFilter === tab.key;
@@ -692,7 +786,21 @@ function ScanContent() {
           </div>
         </div>
 
-        {progress.totalCount === 0 ? (
+        {!isFinished && progress.answeredCount > 0 && progress.unansweredCount > 0 && (
+          <button
+            type="button"
+            disabled={bulkUpdatingAbsent}
+            onClick={markRemainingAbsent}
+            className="w-full py-2 px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+          >
+            <UserX className="w-3.5 h-3.5 text-amber-400" />
+            <span>
+              Отметить оставшихся ({progress.unansweredCount}) отсутствующими
+            </span>
+          </button>
+        )}
+
+        {progress.classTotalCount === 0 ? (
           <div className="text-xs text-slate-400 py-3 text-center">
             {session ? "В классе нет учеников" : "Загрузка списка класса..."}
           </div>
@@ -703,13 +811,16 @@ function ScanContent() {
             }`}
           >
             {studentFilter === "unanswered"
-              ? "Все ученики ответили на этот вопрос!"
+              ? "Все присутствующие ученики ответили на этот вопрос!"
+              : studentFilter === "absent"
+              ? "Все ученики на месте"
               : "Пока никто не ответил"}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {filteredStudents.map((st) => {
               const ans = localScans[st.markerId];
+              const isAbsent = !ans && absentSet.has(st.id);
               let cardStyle = "bg-slate-950/60 border-slate-800 text-slate-400";
               let badgeStyle = "bg-slate-800/80 text-slate-400";
               let badgeText = "Ожидание";
@@ -729,6 +840,11 @@ function ScanContent() {
                   badgeStyle = "bg-emerald-500/20 text-emerald-300";
                   badgeText = `✓ ${ans}`;
                 }
+              } else if (isAbsent) {
+                cardStyle =
+                  "bg-slate-950/30 border-slate-800/70 border-dashed text-slate-500 opacity-75";
+                badgeStyle = "bg-slate-800/60 text-slate-400";
+                badgeText = "Отсутствует";
               }
 
               return (
@@ -738,13 +854,41 @@ function ScanContent() {
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-xs font-mono opacity-60 shrink-0">#{st.markerId}</span>
-                    <span className="text-sm font-medium truncate">{st.fullName}</span>
+                    <span
+                      className={`text-sm font-medium truncate ${isAbsent ? "line-through" : ""}`}
+                    >
+                      {st.fullName}
+                    </span>
                   </div>
-                  <span
-                    className={`text-xs font-bold px-2 py-0.5 rounded-md shrink-0 ${badgeStyle}`}
-                  >
-                    {badgeText}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`text-xs font-bold px-2 py-0.5 rounded-md ${badgeStyle}`}
+                    >
+                      {badgeText}
+                    </span>
+                    {!isFinished && !ans && (
+                      <button
+                        type="button"
+                        disabled={updatingAbsentId === st.id}
+                        onClick={() => toggleAbsent(st.id)}
+                        title={
+                          isAbsent ? "Вернуть в присутствующие" : "Отметить отсутствующим"
+                        }
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition disabled:opacity-50 ${
+                          isAbsent
+                            ? "bg-slate-800 hover:bg-slate-700 text-slate-200"
+                            : "bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        {isAbsent ? (
+                          <RotateCcw className="w-3 h-3" />
+                        ) : (
+                          <UserX className="w-3 h-3" />
+                        )}
+                        <span>{isAbsent ? "Вернуть" : "Нет"}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

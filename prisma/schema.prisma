@@ -96,6 +96,7 @@ model Session {
   currentQuestionIdx Int           @default(0)
   revealAnswer       Boolean       @default(false)
   status             SessionStatus @default(ACTIVE)
+  absentStudentIds   String[]      @default([])
   createdAt          DateTime      @default(now())
   responses          Response[]
 

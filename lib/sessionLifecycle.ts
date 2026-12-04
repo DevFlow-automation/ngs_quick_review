@@ -11,6 +11,7 @@ import {
 
 const globalForArchive = globalThis as unknown as {
   archiveTableReady?: Promise<void>;
+  attendanceColumnReady?: Promise<void>;
 };
 
 const REPORT_INCLUDE = {
@@ -20,7 +21,24 @@ const REPORT_INCLUDE = {
   responses: true,
 };
 
+export async function ensureSessionAttendanceColumn(): Promise<void> {
+  if (!globalForArchive.attendanceColumnReady) {
+    globalForArchive.attendanceColumnReady = prisma
+      .$executeRawUnsafe(
+        `ALTER TABLE "Session" ADD COLUMN IF NOT EXISTS "absentStudentIds" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];`
+      )
+      .then(() => undefined)
+      .catch((err) => {
+        globalForArchive.attendanceColumnReady = undefined;
+        throw err;
+      });
+  }
+
+  return globalForArchive.attendanceColumnReady;
+}
+
 export async function ensureArchiveTable(): Promise<void> {
+  await ensureSessionAttendanceColumn();
   if (!globalForArchive.archiveTableReady) {
     globalForArchive.archiveTableReady = (async () => {
       await prisma.$executeRawUnsafe(`
@@ -133,6 +151,7 @@ export async function closeSessionAndArchive(
   closeReason: SessionCloseReason = "MANUAL",
   closedAt: Date = new Date()
 ) {
+  await ensureSessionAttendanceColumn();
   const session = await prisma.session.findUnique({
     where: { code },
     include: REPORT_INCLUDE,
@@ -158,6 +177,7 @@ export async function closeSessionAndArchive(
 }
 
 export async function closeAllActiveSessions(): Promise<number> {
+  await ensureSessionAttendanceColumn();
   const activeSessions = await prisma.session.findMany({
     where: { status: "ACTIVE" },
     include: REPORT_INCLUDE,
@@ -185,6 +205,7 @@ export async function closeAllActiveSessions(): Promise<number> {
 }
 
 export async function expireStaleSessions(): Promise<number> {
+  await ensureSessionAttendanceColumn();
   const cutoff = new Date(Date.now() - SESSION_TTL_MS);
 
   const stale = await prisma.session.findMany({
@@ -244,6 +265,7 @@ export async function archiveSessionsBeforeDelete(
   where: Prisma.SessionWhereInput,
   options?: { onlyWithResponses?: boolean; closeReason?: SessionCloseReason }
 ): Promise<number> {
+  await ensureSessionAttendanceColumn();
   const sessions = await prisma.session.findMany({
     where,
     include: REPORT_INCLUDE,

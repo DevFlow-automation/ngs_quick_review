@@ -17,9 +17,11 @@ import {
   ListChecks,
   Monitor,
   Printer,
+  RotateCcw,
   ScanLine,
   Search,
   Users,
+  UserX,
   X,
   XCircle,
 } from "lucide-react";
@@ -74,6 +76,7 @@ interface StudentRow {
   studentId: string;
   fullName: string;
   markerId: number;
+  isAbsent?: boolean;
   correctCount: number;
   wrongCount: number;
   unansweredCount: number;
@@ -85,6 +88,9 @@ interface StudentRow {
 interface ReportSummary {
   avgScorePercent: number;
   totalStudents: number;
+  classTotalStudents?: number;
+  absentCount?: number;
+  absentStudents?: StudentBrief[];
   participatedStudents: number;
   totalResponses: number;
   totalCorrect: number;
@@ -125,13 +131,16 @@ interface ReportData {
   teacherSubject?: string | null;
   totalQuestions: number;
   totalStudents?: number;
+  classTotalStudents?: number;
+  absentStudentIds?: string[];
+  canEditAttendance?: boolean;
   summary: ReportSummary;
   studentMatrix: StudentRow[];
   questionStats: QuestionStat[];
 }
 
 type ViewTab = "questions" | "students" | "matrix";
-type ScoreBand = "all" | "excellent" | "good" | "needsWork" | "critical" | "gaps";
+type ScoreBand = "all" | "excellent" | "good" | "needsWork" | "critical" | "gaps" | "absent";
 type StudentSort = "score_asc" | "score_desc" | "marker_asc" | "name_asc";
 
 function getScoreBadgeClass(percent: number): string {
@@ -160,13 +169,15 @@ function getBandLabel(percent: number): string {
   return "Нужна помощь";
 }
 
-function matchesBand(percent: number, band: ScoreBand): boolean {
+function matchesBand(st: StudentRow, band: ScoreBand): boolean {
   if (band === "all") return true;
-  if (band === "excellent") return percent >= 85;
-  if (band === "good") return percent >= 70 && percent < 85;
-  if (band === "needsWork") return percent >= 50 && percent < 70;
-  if (band === "critical") return percent < 50;
-  if (band === "gaps") return percent < 70;
+  if (band === "absent") return Boolean(st.isAbsent);
+  if (st.isAbsent) return false;
+  if (band === "excellent") return st.scorePercent >= 85;
+  if (band === "good") return st.scorePercent >= 70 && st.scorePercent < 85;
+  if (band === "needsWork") return st.scorePercent >= 50 && st.scorePercent < 70;
+  if (band === "critical") return st.scorePercent < 50;
+  if (band === "gaps") return st.scorePercent < 70;
   return true;
 }
 
@@ -227,38 +238,62 @@ function ReportContent() {
   const [studentSort, setStudentSort] = useState<StudentSort>("score_asc");
   const [expandedStudents, setExpandedStudents] = useState<Record<string, boolean>>({});
   const [onlyErrorsInStudentCard, setOnlyErrorsInStudentCard] = useState(false);
+  const [updatingAbsentId, setUpdatingAbsentId] = useState<string | null>(null);
 
   const [inspectedCell, setInspectedCell] = useState<{
     student: StudentRow;
     answer: StudentAnswerDetail;
   } | null>(null);
 
-  useEffect(() => {
+  async function fetchReportData(initExpand = false) {
     if (!code) return;
-    fetch(`/api/sessions/${code}/report`, { cache: "no-store" })
-      .then(async (r) => {
-        if (!r.ok) {
-          const errJson = await r.json().catch(() => ({}));
-          throw new Error(errJson.error || "Не удалось загрузить отчёт");
-        }
-        return r.json();
-      })
-      .then((d: ReportData) => {
-        setReport(d);
-        setError(null);
-        // По умолчанию раскрываем учеников с ошибками (до 3 первых), чтобы сразу был виден разбор
+    try {
+      const r = await fetch(`/api/sessions/${code}/report`, { cache: "no-store" });
+      if (!r.ok) {
+        const errJson = await r.json().catch(() => ({}));
+        throw new Error(errJson.error || "Не удалось загрузить отчёт");
+      }
+      const d: ReportData = await r.json();
+      setReport(d);
+      setError(null);
+      if (initExpand) {
+        // По умолчанию раскрываем присутствующих учеников с ошибками (до 3 первых)
         const initialExpanded: Record<string, boolean> = {};
         d.studentMatrix
-          .filter((s) => s.wrongCount > 0 || s.unansweredCount > 0)
+          .filter((s) => !s.isAbsent && (s.wrongCount > 0 || s.unansweredCount > 0))
           .sort((a, b) => a.scorePercent - b.scorePercent)
           .slice(0, 3)
           .forEach((s) => {
             initialExpanded[s.studentId] = true;
           });
         setExpandedStudents(initialExpanded);
-      })
-      .catch((err) => setError((err as Error).message));
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  useEffect(() => {
+    void fetchReportData(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code]);
+
+  async function handleToggleAbsentInReport(studentId: string) {
+    if (!code || !report?.canEditAttendance) return;
+    setUpdatingAbsentId(studentId);
+    try {
+      const res = await fetch(`/api/sessions/${code}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toggleAbsentStudentId: studentId }),
+      });
+      if (res.ok) {
+        await fetchReportData(false);
+      }
+    } finally {
+      setUpdatingAbsentId(null);
+    }
+  }
 
   const filteredQuestions = useMemo(() => {
     if (!report) return [];
@@ -273,7 +308,7 @@ function ReportContent() {
     if (!report) return [];
     const q = searchStudent.trim().toLowerCase();
     const list = report.studentMatrix.filter((st) => {
-      if (!matchesBand(st.scorePercent, scoreBand)) return false;
+      if (!matchesBand(st, scoreBand)) return false;
       if (q) {
         const matchName = st.fullName.toLowerCase().includes(q);
         const matchId = `#${st.markerId}`.includes(q) || String(st.markerId) === q;
@@ -283,6 +318,9 @@ function ReportContent() {
     });
 
     return [...list].sort((a, b) => {
+      const aAbs = a.isAbsent ? 1 : 0;
+      const bAbs = b.isAbsent ? 1 : 0;
+      if (aAbs !== bAbs) return aAbs - bAbs;
       if (studentSort === "score_asc")
         return a.scorePercent - b.scorePercent || b.wrongCount - a.wrongCount || a.markerId - b.markerId;
       if (studentSort === "score_desc")
@@ -312,6 +350,21 @@ function ReportContent() {
     ];
 
     const rows = report.studentMatrix.map((st) => {
+      if (st.isAbsent) {
+        return [
+          `#${st.markerId}`,
+          st.fullName,
+          "—",
+          "—",
+          "—",
+          "Отсутствовал",
+          ...st.answers.map(() => "отсутствовал"),
+          "Отсутствовал на уроке",
+        ]
+          .map(escapeCsv)
+          .join(";");
+      }
+
       const mistakeDetails = st.answers
         .filter((a) => a.isCorrect === false)
         .map(
@@ -362,7 +415,7 @@ function ReportContent() {
     if (!report) return;
     const next: Record<string, boolean> = {};
     report.studentMatrix.forEach((s) => {
-      if (s.wrongCount > 0 || s.unansweredCount > 0) next[s.studentId] = true;
+      if (!s.isAbsent && (s.wrongCount > 0 || s.unansweredCount > 0)) next[s.studentId] = true;
     });
     setExpandedStudents(next);
   }
@@ -394,6 +447,8 @@ function ReportContent() {
   }
 
   const { summary } = report;
+  const absentCount =
+    summary.absentCount ?? report.studentMatrix.filter((s) => s.isAbsent).length;
   const distTotal = Math.max(1, summary.totalStudents);
   const distSegments: Array<{
     key: ScoreBand;
@@ -560,15 +615,29 @@ function ReportContent() {
               <span className="text-2xl font-extrabold text-slate-900">
                 {summary.participatedStudents} / {summary.totalStudents}
               </span>
-              <span className="text-xs text-slate-500">учеников</span>
+              <span className="text-xs text-slate-500">
+                {absentCount > 0 ? "присутствующих" : "учеников"}
+              </span>
             </div>
-            <div className="mt-2 flex items-center gap-3 text-xs font-medium">
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium">
               <span className="text-emerald-700 inline-flex items-center gap-1">
                 <CheckCircle2 className="w-3.5 h-3.5" /> {summary.totalCorrect} верно
               </span>
               <span className="text-rose-700 inline-flex items-center gap-1">
                 <XCircle className="w-3.5 h-3.5" /> {summary.totalWrong} ошибок
               </span>
+              {absentCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("students");
+                    setScoreBand("absent");
+                  }}
+                  className="text-slate-600 hover:text-indigo-700 underline decoration-dotted underline-offset-2"
+                >
+                  н/б: {absentCount}
+                </button>
+              )}
             </div>
           </div>
 
@@ -1090,6 +1159,9 @@ function ReportContent() {
                   <option value="needsWork">Есть пробелы 50–69% ({summary.distribution.needsWork})</option>
                   <option value="good">Хорошо 70–84% ({summary.distribution.good})</option>
                   <option value="excellent">Отлично ≥85% ({summary.distribution.excellent})</option>
+                  {absentCount > 0 && (
+                    <option value="absent">Отсутствовали ({absentCount})</option>
+                  )}
                 </select>
 
                 <select
@@ -1139,81 +1211,151 @@ function ReportContent() {
                   return (
                     <div
                       key={st.studentId}
-                      className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"
+                      className={`rounded-2xl border shadow-sm overflow-hidden ${
+                        st.isAbsent
+                          ? "bg-slate-50/80 border-slate-200/80 border-dashed"
+                          : "bg-white border-slate-200"
+                      }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => toggleStudentExpand(st.studentId)}
-                        className="w-full p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/80 transition text-left"
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => !st.isAbsent && toggleStudentExpand(st.studentId)}
+                        onKeyDown={(e) => {
+                          if (!st.isAbsent && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            toggleStudentExpand(st.studentId);
+                          }
+                        }}
+                        className={`w-full p-4 flex flex-wrap items-center justify-between gap-3 transition text-left ${
+                          st.isAbsent ? "cursor-default" : "hover:bg-slate-50/80 cursor-pointer"
+                        }`}
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 font-mono text-xs font-extrabold flex items-center justify-center shrink-0">
+                          <span
+                            className={`w-9 h-9 rounded-xl font-mono text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                              st.isAbsent
+                                ? "bg-slate-200/70 text-slate-500"
+                                : "bg-indigo-50 text-indigo-700"
+                            }`}
+                          >
                             #{st.markerId}
                           </span>
                           <div className="min-w-0">
                             <div className="font-bold text-slate-900 flex flex-wrap items-center gap-2">
-                              <span>{st.fullName}</span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${getScoreBadgeClass(
-                                  st.scorePercent
-                                )}`}
-                              >
-                                {st.scorePercent}% • {getBandLabel(st.scorePercent)}
+                              <span className={st.isAbsent ? "text-slate-500 line-through" : ""}>
+                                {st.fullName}
                               </span>
-                            </div>
-                            <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-3">
-                              <span className="text-emerald-700 font-medium">
-                                Верно: {st.correctCount}/{report.totalQuestions}
-                              </span>
-                              {st.wrongCount > 0 && (
-                                <span className="text-rose-600 font-semibold">
-                                  Ошибок: {st.wrongCount} (
-                                  {st.answers
-                                    .filter((a) => a.isCorrect === false)
-                                    .map((a) => `В${a.questionOrder}`)
-                                    .join(", ")}
-                                  )
+                              {st.isAbsent ? (
+                                <span className="px-2 py-0.5 rounded-full border text-[11px] font-bold bg-slate-100 text-slate-600 border-slate-300">
+                                  Отсутствовал
                                 </span>
-                              )}
-                              {st.unansweredCount > 0 && (
-                                <span className="text-slate-400">
-                                  Пропущено: {st.unansweredCount}
+                              ) : (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${getScoreBadgeClass(
+                                    st.scorePercent
+                                  )}`}
+                                >
+                                  {st.scorePercent}% • {getBandLabel(st.scorePercent)}
                                 </span>
                               )}
                             </div>
+                            {st.isAbsent ? (
+                              <div className="text-xs text-slate-500 mt-0.5">
+                                Отсутствовал на уроке — не учитывается в среднем балле и пробелах
+                              </div>
+                            ) : (
+                              <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-3">
+                                <span className="text-emerald-700 font-medium">
+                                  Верно: {st.correctCount}/{report.totalQuestions}
+                                </span>
+                                {st.wrongCount > 0 && (
+                                  <span className="text-rose-600 font-semibold">
+                                    Ошибок: {st.wrongCount} (
+                                    {st.answers
+                                      .filter((a) => a.isCorrect === false)
+                                      .map((a) => `В${a.questionOrder}`)
+                                      .join(", ")}
+                                    )
+                                  </span>
+                                )}
+                                {st.unansweredCount > 0 && (
+                                  <span className="text-slate-400">
+                                    Пропущено: {st.unansweredCount}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-3">
-                          {/* Мини-индикаторы по вопросам */}
-                          <div className="hidden sm:flex items-center gap-1">
-                            {st.answers.map((a) => (
-                              <span
-                                key={a.questionId}
-                                title={`В${a.questionOrder}: ${
-                                  a.answer ? `${a.answer} (${a.answerText})` : "Нет ответа"
-                                }`}
-                                className={`w-6 h-6 rounded-lg text-[11px] font-bold flex items-center justify-center ${
-                                  a.isCorrect === true
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : a.isCorrect === false
-                                    ? "bg-rose-100 text-rose-800"
-                                    : "bg-slate-100 text-slate-400"
-                                }`}
-                              >
-                                {a.answer ?? "—"}
-                              </span>
-                            ))}
-                          </div>
-                          {isOpen ? (
-                            <ChevronUp className="w-5 h-5 text-slate-400" />
-                          ) : (
-                            <ChevronDown className="w-5 h-5 text-slate-400" />
+                        <div className="flex items-center gap-2.5">
+                          {report.canEditAttendance && (
+                            <button
+                              type="button"
+                              disabled={updatingAbsentId === st.studentId}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleAbsentInReport(st.studentId);
+                              }}
+                              title={
+                                st.isAbsent
+                                  ? "Вернуть ученика в присутствующие и пересчитать отчёт"
+                                  : "Отметить, что ученик отсутствовал на уроке"
+                              }
+                              className={`no-print px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition disabled:opacity-50 ${
+                                st.isAbsent
+                                  ? "bg-white border-slate-300 text-slate-700 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700"
+                                  : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-800"
+                              }`}
+                            >
+                              {st.isAbsent ? (
+                                <>
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>Вернуть</span>
+                                </>
+                              ) : (
+                                <>
+                                  <UserX className="w-3.5 h-3.5" />
+                                  <span>Отсутствовал</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          {!st.isAbsent && (
+                            <>
+                              {/* Мини-индикаторы по вопросам */}
+                              <div className="hidden sm:flex items-center gap-1">
+                                {st.answers.map((a) => (
+                                  <span
+                                    key={a.questionId}
+                                    title={`В${a.questionOrder}: ${
+                                      a.answer ? `${a.answer} (${a.answerText})` : "Нет ответа"
+                                    }`}
+                                    className={`w-6 h-6 rounded-lg text-[11px] font-bold flex items-center justify-center ${
+                                      a.isCorrect === true
+                                        ? "bg-emerald-100 text-emerald-800"
+                                        : a.isCorrect === false
+                                        ? "bg-rose-100 text-rose-800"
+                                        : "bg-slate-100 text-slate-400"
+                                    }`}
+                                  >
+                                    {a.answer ?? "—"}
+                                  </span>
+                                ))}
+                              </div>
+                              {isOpen ? (
+                                <ChevronUp className="w-5 h-5 text-slate-400" />
+                              ) : (
+                                <ChevronDown className="w-5 h-5 text-slate-400" />
+                              )}
+                            </>
                           )}
                         </div>
-                      </button>
+                      </div>
 
-                      {isOpen && (
+                      {!st.isAbsent && isOpen && (
                         <div className="px-4 pb-4 pt-2 border-t border-slate-100 bg-slate-50/50 space-y-2.5">
                           {shownAnswers.length === 0 ? (
                             <div className="text-xs font-semibold text-emerald-700 py-2">
@@ -1385,7 +1527,10 @@ function ReportContent() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredStudents.map((st) => (
-                      <tr key={st.studentId} className="hover:bg-slate-50">
+                      <tr
+                        key={st.studentId}
+                        className={st.isAbsent ? "bg-slate-50/70 text-slate-400" : "hover:bg-slate-50"}
+                      >
                         <td className="px-4 py-3 font-mono text-slate-500">#{st.markerId}</td>
                         <td className="px-4 py-3 font-semibold text-slate-900">
                           <button
@@ -1393,14 +1538,25 @@ function ReportContent() {
                             onClick={() => {
                               setActiveTab("students");
                               setSearchStudent(st.fullName);
-                              setExpandedStudents({ [st.studentId]: true });
+                              if (!st.isAbsent) setExpandedStudents({ [st.studentId]: true });
                             }}
-                            className="hover:text-indigo-600 text-left"
+                            className={`hover:text-indigo-600 text-left ${
+                              st.isAbsent ? "text-slate-500 line-through" : ""
+                            }`}
                           >
                             {st.fullName}
                           </button>
                         </td>
                         {st.answers.map((a) => {
+                          if (st.isAbsent) {
+                            return (
+                              <td key={a.questionId} className="px-3 py-2.5 text-center">
+                                <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[10px] font-semibold bg-slate-100 text-slate-400">
+                                  н/б
+                                </span>
+                              </td>
+                            );
+                          }
                           const isInspected =
                             inspectedCell?.student.studentId === st.studentId &&
                             inspectedCell?.answer.questionId === a.questionId;
@@ -1430,13 +1586,19 @@ function ReportContent() {
                           );
                         })}
                         <td className="px-4 py-3 text-right">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-bold ${getScoreBadgeClass(
-                              st.scorePercent
-                            )}`}
-                          >
-                            {st.scorePercent}% ({st.correctCount}/{report.totalQuestions})
-                          </span>
+                          {st.isAbsent ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-bold bg-slate-100 text-slate-600 border-slate-300">
+                              Отсутствовал
+                            </span>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-bold ${getScoreBadgeClass(
+                                st.scorePercent
+                              )}`}
+                            >
+                              {st.scorePercent}% ({st.correctCount}/{report.totalQuestions})
+                            </span>
+                          )}
                         </td>
                       </tr>
                     ))}

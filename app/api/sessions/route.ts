@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getAuthenticatedTeacher } from "@/lib/adminAuth";
 import { getSessionExpiresAt } from "@/lib/reportBuilder";
-import { expireStaleSessions } from "@/lib/sessionLifecycle";
+import {
+  ensureSessionAttendanceColumn,
+  expireStaleSessions,
+} from "@/lib/sessionLifecycle";
 
 function generateShortCode(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -63,6 +66,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const authTeacher = await getAuthenticatedTeacher(req);
   try {
+    await ensureSessionAttendanceColumn();
     const body = await req.json();
     const { classId, quizId, teacherId } = body as {
       classId?: string;

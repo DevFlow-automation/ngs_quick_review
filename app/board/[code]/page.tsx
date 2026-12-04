@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { Volume2, VolumeX } from "lucide-react";
+import { RotateCcw, UserX, Volume2, VolumeX } from "lucide-react";
 import {
   isAudioUnlocked,
   playAllAnsweredChime,
@@ -41,6 +41,7 @@ interface BoardData {
   status: "ACTIVE" | "FINISHED";
   currentQuestionIdx: number;
   revealAnswer: boolean;
+  absentStudentIds?: string[];
   className: string;
   quizTitle: string;
   students: Student[];
@@ -54,11 +55,14 @@ function BoardContent() {
   const [error, setError] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [audioReady, setAudioReady] = useState<boolean>(false);
+  const [updatingAbsentId, setUpdatingAbsentId] = useState<string | null>(null);
+  const [bulkUpdatingAbsent, setBulkUpdatingAbsent] = useState<boolean>(false);
 
   const soundEnabledRef = useRef<boolean>(true);
   const initializedRef = useRef<boolean>(false);
   const prevQuestionIdxRef = useRef<number | null>(null);
   const seenStudentIdsRef = useRef<Set<string>>(new Set());
+  const attendanceMutatingRef = useRef<number>(0);
 
   useEffect(() => {
     const saved = readSoundEnabledPref(true);
@@ -123,16 +127,21 @@ function BoardContent() {
             seenStudentIdsRef.current = currentIds;
 
             if (newlyScanned > 0 && soundEnabledRef.current) {
-              const total = json.students.length;
+              const absentSet = new Set(json.absentStudentIds ?? []);
+              const presentTotal = json.students.filter(
+                (st) => currentIds.has(st.id) || !absentSet.has(st.id)
+              ).length;
               const played =
-                total > 0 && currentIds.size >= total
+                presentTotal > 0 && currentIds.size >= presentTotal
                   ? playAllAnsweredChime()
                   : playScanBeep();
               if (played) setAudioReady(true);
             }
           }
 
-          setData(json);
+          if (attendanceMutatingRef.current === 0) {
+            setData(json);
+          }
           setError(null);
         }
       } catch (err) {
@@ -169,6 +178,74 @@ function BoardContent() {
 
   const question = data.questions[data.currentQuestionIdx];
   const responseMap = new Map(data.responses.map((r) => [r.studentId, r]));
+  const absentSet = new Set(data.absentStudentIds ?? []);
+  const presentStudents = data.students.filter(
+    (st) => responseMap.has(st.id) || !absentSet.has(st.id)
+  );
+  const absentStudents = data.students.filter(
+    (st) => !responseMap.has(st.id) && absentSet.has(st.id)
+  );
+  const unansweredPresentStudents = presentStudents.filter((st) => !responseMap.has(st.id));
+  const orderedStudents = [...presentStudents, ...absentStudents];
+
+  async function toggleAbsent(studentId: string) {
+    if (!code || data?.status === "FINISHED") return;
+    setUpdatingAbsentId(studentId);
+    attendanceMutatingRef.current += 1;
+
+    setData((prev) => {
+      if (!prev) return prev;
+      const cur = new Set(prev.absentStudentIds ?? []);
+      if (cur.has(studentId)) cur.delete(studentId);
+      else cur.add(studentId);
+      return { ...prev, absentStudentIds: Array.from(cur) };
+    });
+
+    try {
+      await fetch(`/api/sessions/${code}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toggleAbsentStudentId: studentId }),
+      });
+    } finally {
+      attendanceMutatingRef.current = Math.max(0, attendanceMutatingRef.current - 1);
+      setUpdatingAbsentId(null);
+    }
+  }
+
+  async function markRemainingAbsent() {
+    if (!code || data?.status === "FINISHED" || unansweredPresentStudents.length === 0) return;
+    if (
+      !window.confirm(
+        `Отметить всех оставшихся неответивших (${unansweredPresentStudents.length} уч.) как отсутствующих?`
+      )
+    ) {
+      return;
+    }
+
+    const idsToMark = unansweredPresentStudents.map((s) => s.id);
+    setBulkUpdatingAbsent(true);
+    attendanceMutatingRef.current += 1;
+
+    setData((prev) => {
+      if (!prev) return prev;
+      const cur = new Set(prev.absentStudentIds ?? []);
+      idsToMark.forEach((id) => cur.add(id));
+      return { ...prev, absentStudentIds: Array.from(cur) };
+    });
+
+    try {
+      await fetch(`/api/sessions/${code}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markAbsentStudentIds: idsToMark }),
+      });
+    } finally {
+      attendanceMutatingRef.current = Math.max(0, attendanceMutatingRef.current - 1);
+      setBulkUpdatingAbsent(false);
+    }
+  }
+
   const options: Array<{ key: "A" | "B" | "C" | "D"; text: string }> = question
     ? [
         { key: "A", text: question.optionA },
@@ -231,9 +308,16 @@ function BoardContent() {
               </span>{" "}
               из {data.questions.length}
             </div>
-            <div className="px-4 py-2 rounded-xl bg-emerald-950/60 border border-emerald-800/60 text-sm text-emerald-300">
-              Ответило: <span className="font-bold">{data.responses.length}</span> /{" "}
-              {data.students.length}
+            <div className="px-4 py-2 rounded-xl bg-emerald-950/60 border border-emerald-800/60 text-sm text-emerald-300 flex items-center gap-2">
+              <span>
+                Ответило: <span className="font-bold">{data.responses.length}</span> /{" "}
+                {presentStudents.length}
+              </span>
+              {absentStudents.length > 0 && (
+                <span className="text-xs px-2 py-0.5 rounded-md bg-slate-800/90 text-slate-300 border border-slate-700">
+                  н/б: {absentStudents.length}
+                </span>
+              )}
             </div>
             <Link
               href={`/report/${data.code}`}
@@ -287,13 +371,36 @@ function BoardContent() {
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5">
-              <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-4">
-                Статус класса
-              </h3>
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
+                    Статус класса
+                  </h3>
+                  {absentStudents.length > 0 && (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
+                      Нет: {absentStudents.length}
+                    </span>
+                  )}
+                </div>
+                {data.status === "ACTIVE" &&
+                  data.responses.length > 0 &&
+                  unansweredPresentStudents.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={bulkUpdatingAbsent}
+                      onClick={markRemainingAbsent}
+                      title="Отметить всех ещё не ответивших учеников как отсутствующих на уроке"
+                      className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition disabled:opacity-50"
+                    >
+                      Остальные отсутствуют ({unansweredPresentStudents.length})
+                    </button>
+                  )}
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
-                {data.students.map((st) => {
+                {orderedStudents.map((st) => {
                   const resp = responseMap.get(st.id);
+                  const isAbsent = !resp && absentSet.has(st.id);
                   let cardStyle = "bg-slate-950/60 border-slate-800 text-slate-400";
                   let badgeText = "Ожидание";
 
@@ -307,20 +414,59 @@ function BoardContent() {
                       cardStyle = "bg-indigo-950/70 border-indigo-500 text-indigo-100";
                       badgeText = "Принят";
                     }
+                  } else if (isAbsent) {
+                    cardStyle =
+                      "bg-slate-950/30 border-slate-800/70 border-dashed text-slate-500 opacity-70";
+                    badgeText = "Отсутствует";
                   }
 
                   return (
                     <div
                       key={st.id}
-                      className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between transition ${cardStyle}`}
+                      className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2 transition ${cardStyle}`}
                     >
-                      <div className="flex items-center gap-2.5 truncate">
-                        <span className="text-xs font-mono opacity-60">#{st.markerId}</span>
-                        <span className="font-medium truncate">{st.fullName}</span>
+                      <div className="flex items-center gap-2.5 truncate min-w-0">
+                        <span className="text-xs font-mono opacity-60 shrink-0">#{st.markerId}</span>
+                        <span
+                          className={`font-medium truncate ${isAbsent ? "line-through" : ""}`}
+                        >
+                          {st.fullName}
+                        </span>
                       </div>
-                      <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-black/30">
-                        {badgeText}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-black/30">
+                          {badgeText}
+                        </span>
+                        {data.status === "ACTIVE" && !resp && (
+                          <button
+                            type="button"
+                            disabled={updatingAbsentId === st.id}
+                            onClick={() => toggleAbsent(st.id)}
+                            title={
+                              isAbsent
+                                ? "Вернуть ученика в присутствующие"
+                                : "Отметить отсутствующим на уроке"
+                            }
+                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition disabled:opacity-50 ${
+                              isAbsent
+                                ? "bg-slate-800 hover:bg-slate-700 text-slate-200"
+                                : "bg-slate-800/80 hover:bg-amber-600/80 text-slate-300 hover:text-white"
+                            }`}
+                          >
+                            {isAbsent ? (
+                              <>
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Вернуть</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserX className="w-3 h-3" />
+                                <span>Нет</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
