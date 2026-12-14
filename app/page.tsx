@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { KeyRound, LogIn, Shield } from "lucide-react";
+import { KeyRound, LogIn, Shield, UserPlus } from "lucide-react";
 import { parseQuizFromClipboard, type OptionLetter } from "@/lib/quizParser";
 
 interface Teacher {
@@ -204,10 +204,12 @@ export default function HomePage() {
       return;
     }
     setCurrentTeacher(data);
+    setSelectedTeacherId(data.id);
     setShowNewTeacher(false);
     setNewTeacherName("");
     setNewTeacherSubject("");
     setNewTeacherPin("");
+    setStatusMsg(`Профиль «${data.fullName}» успешно зарегистрирован.`);
     try {
       localStorage.setItem("school_plickers_teacher", JSON.stringify(data));
     } catch {}
@@ -600,27 +602,43 @@ export default function HomePage() {
                     Вход в профиль учителя
                   </h2>
                   <p className="text-xs sm:text-sm text-indigo-100 mt-0.5">
-                    Выберите себя из списка и введите PIN-код, чтобы видеть свои сессии и запускать опросы
+                    Выберите себя из списка и введите PIN-код, либо зарегистрируйте новый профиль учителя
                   </p>
                 </div>
               </div>
 
-              {teachers.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setShowNewTeacher(true)}
-                  className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold transition"
-                >
-                  + Создать администратора
-                </button>
-              ) : (
-                <Link
-                  href="/admin"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold transition"
-                >
-                  <Shield className="w-3.5 h-3.5" /> Вход в админ-панель →
-                </Link>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {!showNewTeacher ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusMsg(null);
+                      setShowNewTeacher(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-indigo-700 hover:bg-indigo-50 text-xs font-bold shadow-xs transition cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    {teachers.length === 0 ? "Создать администратора" : "Регистрация учителя"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewTeacher(false)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold transition cursor-pointer"
+                  >
+                    ← Назад ко входу
+                  </button>
+                )}
+
+                {teachers.length > 0 && (
+                  <Link
+                    href="/admin"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold transition"
+                  >
+                    <Shield className="w-3.5 h-3.5" /> Админ-панель →
+                  </Link>
+                )}
+              </div>
             </div>
 
             {!showNewTeacher ? (
@@ -658,58 +676,67 @@ export default function HomePage() {
                   </>
                 ) : (
                   <span className="text-xs text-indigo-100 py-1.5 px-1">
-                    Пока нет профилей — нажмите «+ Создать администратора» справа
+                    Пока нет профилей — нажмите «Создать администратора» справа
                   </span>
                 )}
               </form>
             ) : (
               <form
                 onSubmit={handleCreateTeacher}
-                className="flex flex-wrap items-end gap-3 bg-white rounded-2xl p-4 text-slate-900"
+                className="bg-white rounded-2xl p-4 text-slate-900 space-y-3"
               >
-                <label className="text-xs">
-                  <span className="block text-slate-600 mb-1">ФИО учителя</span>
-                  <input
-                    required
-                    value={newTeacherName}
-                    onChange={(e) => setNewTeacherName(e.target.value)}
-                    placeholder="Например: Анна Петрова"
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
-                </label>
-                <label className="text-xs">
-                  <span className="block text-slate-600 mb-1">Предмет</span>
-                  <input
-                    required
-                    value={newTeacherSubject}
-                    onChange={(e) => setNewTeacherSubject(e.target.value)}
-                    placeholder="Физика"
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
-                </label>
-                <label className="text-xs">
-                  <span className="block text-slate-600 mb-1">PIN-код (4 цифры)</span>
-                  <input
-                    required
-                    value={newTeacherPin}
-                    onChange={(e) => setNewTeacherPin(e.target.value)}
-                    placeholder="1234"
-                    className="w-28 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-sm font-medium"
-                >
-                  Создать
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowNewTeacher(false)}
-                  className="px-3 py-1.5 text-sm text-slate-500"
-                >
-                  Отмена
-                </button>
+                <div className="text-sm font-bold text-slate-900">
+                  {teachers.length === 0
+                    ? "Создание первого администратора"
+                    : "Регистрация нового учителя"}
+                </div>
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="text-xs flex-1 min-w-[200px]">
+                    <span className="block text-slate-600 mb-1">ФИО учителя</span>
+                    <input
+                      required
+                      value={newTeacherName}
+                      onChange={(e) => setNewTeacherName(e.target.value)}
+                      placeholder="Например: Анна Петрова"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </label>
+                  <label className="text-xs flex-1 min-w-[160px]">
+                    <span className="block text-slate-600 mb-1">Предмет</span>
+                    <input
+                      required
+                      value={newTeacherSubject}
+                      onChange={(e) => setNewTeacherSubject(e.target.value)}
+                      placeholder="Физика"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </label>
+                  <label className="text-xs">
+                    <span className="block text-slate-600 mb-1">PIN-код (от 4 символов)</span>
+                    <input
+                      required
+                      minLength={4}
+                      maxLength={12}
+                      value={newTeacherPin}
+                      onChange={(e) => setNewTeacherPin(e.target.value)}
+                      placeholder="1234"
+                      className="w-36 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition cursor-pointer"
+                  >
+                    {teachers.length === 0 ? "Создать" : "Зарегистрироваться"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewTeacher(false)}
+                    className="px-3 py-2 text-sm text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                </div>
               </form>
             )}
           </section>

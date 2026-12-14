@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { clearAuthCookie, requireAdmin, setAuthCookie } from "@/lib/adminAuth";
+import {
+  clearAuthCookie,
+  getAuthenticatedTeacher,
+  setAuthCookie,
+} from "@/lib/adminAuth";
 
 export async function GET() {
   try {
@@ -52,21 +56,7 @@ export async function POST(req: NextRequest) {
       return res;
     }
 
-    // Добавление нового учителя: если учителя уже есть, создавать может только ADMIN
-    const existingCount = await prisma.teacher.count();
-    let isBootstrap = false;
-    if (existingCount > 0) {
-      const { error } = await requireAdmin(req);
-      if (error) {
-        return NextResponse.json(
-          { error: "Добавлять учителей может только администратор в админ-панели" },
-          { status: 403 }
-        );
-      }
-    } else {
-      isBootstrap = true;
-    }
-
+    // Регистрация нового учителя (первый профиль в пустой базе становится ADMIN)
     const { fullName, subject, pinCode, role } = body as {
       fullName?: string;
       subject?: string;
@@ -74,19 +64,40 @@ export async function POST(req: NextRequest) {
       role?: "TEACHER" | "ADMIN";
     };
 
-    if (!fullName?.trim() || !subject?.trim() || !pinCode?.trim()) {
+    const cleanName = fullName?.trim() ?? "";
+    const cleanSubject = subject?.trim() ?? "";
+    const cleanPin = String(pinCode ?? "").trim();
+
+    if (!cleanName || !cleanSubject || !cleanPin) {
       return NextResponse.json(
         { error: "Заполните ФИО, предмет и PIN-код" },
         { status: 400 }
       );
     }
 
+    if (cleanPin.length < 4 || cleanPin.length > 12) {
+      return NextResponse.json(
+        { error: "PIN-код должен содержать от 4 до 12 символов" },
+        { status: 400 }
+      );
+    }
+
+    const existingCount = await prisma.teacher.count();
+    const isBootstrap = existingCount === 0;
+    const caller = isBootstrap ? null : await getAuthenticatedTeacher(req);
+    const callerIsAdmin = caller?.role === "ADMIN";
+    const assignedRole = isBootstrap
+      ? "ADMIN"
+      : callerIsAdmin && role === "ADMIN"
+        ? "ADMIN"
+        : "TEACHER";
+
     const created = await prisma.teacher.create({
       data: {
-        fullName: fullName.trim(),
-        subject: subject.trim(),
-        pinCode: pinCode.trim(),
-        role: isBootstrap ? "ADMIN" : role === "ADMIN" ? "ADMIN" : "TEACHER",
+        fullName: cleanName,
+        subject: cleanSubject,
+        pinCode: cleanPin,
+        role: assignedRole,
       },
       select: {
         id: true,
@@ -97,7 +108,7 @@ export async function POST(req: NextRequest) {
     });
 
     const res = NextResponse.json(created, { status: 201 });
-    if (isBootstrap) {
+    if (isBootstrap || !callerIsAdmin) {
       setAuthCookie(res, { id: created.id, role: created.role });
     }
     return res;
